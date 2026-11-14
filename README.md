@@ -31,7 +31,7 @@ cubecli project stop
 | `cubecli project status` | overview: core, version, port, policy, addons, backups, state |
 | `cubecli project logs [-f] [-n N]` | print/follow server logs |
 | `cubecli project console` | interactive RCON REPL |
-| `cubecli project config [key[=value]]` | typed config: `addon-source`, `addon-autocheck`, `addon-autoupgrade`, `auto-backup`, `auto-backup-rule` (cron or `6h`/`1d6h`/`30m`/`15s`), `auto-backup-limit`, `port`, `pvp`, `restart-policy`, `restart-cron`, `eula`, `backend` |
+| `cubecli project config [key[=value]]` | typed config: `addon-source`, `addon-autocheck`, `addon-autoupgrade`, `auto-backup`, `auto-backup-rule` (cron or `6h`/`1d6h`/`30m`/`15s`), `auto-backup-limit`, `port`, `rcon-port`, `pvp`, `restart-policy`, `restart-cron`, `eula`, `backend` |
 | `cubecli project install mod:sodium[@version]` | addons: `mod:`, `plugin:`, `datapack:`, `server-resource-pack:` — Modrinth keyless; CurseForge with a key |
 | `cubecli project install` | full-screen search TUI: type a query, space-select several hits, confirm, and they install through the normal pipeline |
 | `cubecli project addon-list [--outdated]` | installed addons (+ update check) |

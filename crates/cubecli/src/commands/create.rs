@@ -100,6 +100,17 @@ pub async fn create(
         );
     }
 
+    // RCON ports must be unique per *running* server — vanilla only logs a
+    // failed rcon bind and runs console-less. The wizard doesn't ask, so
+    // seed the default port only when no known project already claims it.
+    if let Some(port) = free_rcon_port(&ctx, meta.runtime.rcon_port) {
+        println!(
+            "  note: rcon port moved to {port} — {} is already claimed by another cubecli project",
+            meta.runtime.rcon_port
+        );
+        meta.runtime.rcon_port = port;
+    }
+
     // Persist the project skeleton first so metadata survives even if the
     // core download fails midway (re-running create is refused; use start).
     layout
@@ -218,6 +229,31 @@ fn wizard_fetcher(ctx: &AppContext) -> Fetcher {
             }
         })
     })
+}
+
+/// The first RCON port at or above `wanted` that no registered project's
+/// metadata claims (None = `wanted` itself is free). Registered projects
+/// that were deleted by hand simply won't load — their claim lapses.
+fn free_rcon_port(ctx: &AppContext, wanted: u16) -> Option<u16> {
+    let registry = Registry::load(ctx.global.registry_file()).ok()?;
+    let claimed: Vec<u16> = registry
+        .projects
+        .iter()
+        .filter_map(|entry| {
+            cubecli_core::ProjectMeta::load(entry.path.join(".cubecli.meta"))
+                .ok()
+                .map(|meta| meta.runtime.rcon_port)
+        })
+        .collect();
+    let mut candidate = wanted;
+    while claimed.contains(&candidate) {
+        candidate = candidate.checked_add(1).expect("exhausted the port range");
+    }
+    if candidate == wanted {
+        None
+    } else {
+        Some(candidate)
+    }
 }
 
 /// Directory name → project slug (fallback "server").

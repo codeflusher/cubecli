@@ -1,6 +1,10 @@
 [workspace]
-resolver = "2"
-members = ["crates/*"]
+resolver = "3"
+members = ["crates/*", "crates/cubegui/src-tauri"]
+# The crates/* glob matches crates/cubegui (the Tauri scaffold root holding the
+# npm/vite frontend) which has no Cargo.toml; the actual Rust crate is nested in
+# src-tauri/ and is listed as an explicit member above.
+exclude = ["crates/cubegui"]
 
 [workspace.package]
 version = "0.1.0"

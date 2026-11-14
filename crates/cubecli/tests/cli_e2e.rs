@@ -552,3 +552,70 @@ fn project_import_modlist_incompatible_core_reports_not_found_offline() {
         .stdout(contains("not found (1)"))
         .stdout(contains("warning: 1 mod(s) could not be imported"));
 }
+
+// ------------------------------------------------------------------------------------------------
+// rcon port handling
+
+fn rcon_port_of(project: &Path) -> u16 {
+    let meta = std::fs::read_to_string(project.join(".cubecli.meta")).unwrap();
+    meta.lines()
+        .find_map(|line| line.strip_prefix("rcon_port = "))
+        .map(|v| v.trim().parse().unwrap())
+        .expect("meta carries rcon_port")
+}
+
+#[test]
+fn create_assigns_unique_rcon_ports_across_projects() {
+    // Every project would otherwise default to rcon.port 25575; the second
+    // running server's rcon bind would fail silently (BindException) and
+    // console/ops would break — the exact bug this avoids.
+    let (_, env) = cli();
+    let alpha = create_project(&env, "alpha");
+    let beta = create_project(&env, "beta");
+    let gamma = create_project(&env, "gamma");
+
+    let ports = [
+        rcon_port_of(&alpha),
+        rcon_port_of(&beta),
+        rcon_port_of(&gamma),
+    ];
+    assert_eq!(ports[0], 25575, "the first project keeps the default");
+    assert_ne!(ports[1], ports[0], "each project gets its own rcon port");
+    assert_ne!(ports[2], ports[0]);
+    assert_ne!(ports[2], ports[1]);
+}
+
+#[test]
+fn project_config_rcon_port_roundtrip_rewrites_properties() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+    let mut run = |args: &[&str]| {
+        Command::cargo_bin("cubecli")
+            .unwrap()
+            .env("HOME", &env.home)
+            .env("CUBECLI_NO_DOWNLOAD", "1")
+            .current_dir(&project)
+            .args(args)
+            .assert()
+    };
+
+    run(&["project", "config", "rcon-port=25590"])
+        .success()
+        .stdout(contains("rcon-port = 25590"))
+        .stdout(contains("server.properties updated"))
+        .stdout(contains("restart the server to apply"));
+    assert!(
+        std::fs::read_to_string(project.join("server.properties"))
+            .unwrap()
+            .contains("rcon.port=25590")
+    );
+
+    run(&["project", "config", "rcon-port"])
+        .success()
+        .stdout(contains("25590"));
+
+    // colliding with the game port is a hard error
+    run(&["project", "config", "rcon-port=25565"])
+        .failure()
+        .stderr(contains("must differ from the server port"));
+}

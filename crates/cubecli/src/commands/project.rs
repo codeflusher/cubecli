@@ -201,6 +201,23 @@ pub async fn status(ctx: &AppContext) -> Result<(), UserError> {
     table.add_row(vec!["backups", &backups.to_string()]);
     table.add_row(vec!["state", &state]);
     println!("{table}");
+
+    // A running server whose RCON never came up (a failed bind — usually a
+    // port another project already owns) degrades console, stop, and the
+    // live player-list commands. Surface it here; the pid is fine.
+    if matches!(runtime, RuntimeStatus::Running { .. })
+        && matches!(meta.runtime.backend, Backend::Native)
+    {
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cubecli_runtime::native::rcon_client(&handle),
+        )
+        .await;
+        if !matches!(probe, Ok(Ok(_))) {
+            println!("  • rcon: unreachable — console/stop/player-list changes will degrade");
+            println!("    check .cubecli/logs/server.log for a failed rcon bind");
+        }
+    }
     Ok(())
 }
 
@@ -234,7 +251,13 @@ pub async fn console() -> Result<(), UserError> {
     println!("cubecli console — type server commands; /exit quits");
     let mut client = cubecli_runtime::native::rcon_client(&handle)
         .await
-        .map_err(UserError::from)?;
+        .map_err(|e| {
+            UserError::new(format!("cannot open the console: {e}")).with_hint(
+                "give a freshly started server a few seconds; if this persists, the server's rcon \
+             listener likely never came up — check .cubecli/logs/server.log for a failed rcon \
+             bind (often another process already owns rcon.port — `project status` shows it)",
+            )
+        })?;
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     loop {
         use tokio::io::AsyncBufReadExt as _;
@@ -458,10 +481,7 @@ pub async fn import_modlist(
         if report.skipped.is_empty() {
             String::new()
         } else {
-            format!(
-                " ({} already installed)",
-                report.skipped.len()
-            )
+            format!(" ({} already installed)", report.skipped.len())
         }
     );
     if !report.not_found.is_empty() {
@@ -1041,7 +1061,8 @@ async fn apply_player_list(
                 return Ok(());
             }
             Err(e) => println!(
-                "  • RCON unreachable ({e}) — writing files instead; applies on next start"
+                "  • RCON unreachable ({e}) — writing files instead; applies on next start\n\
+                 (if this persists on a running server, its rcon listener likely never came up — see .cubecli/logs/server.log)"
             ),
         }
     }
@@ -1130,7 +1151,7 @@ fn set(handle: &mut ProjectHandle, key: &str, value: &str) -> Result<(), UserErr
     // Managed files follow the metadata (idempotent — only changed lines rewrite).
     if matches!(
         key,
-        "port" | "pvp" | "restart-policy" | "restart-cron" | "addon-source" | "eula"
+        "port" | "rcon-port" | "pvp" | "restart-policy" | "restart-cron" | "addon-source" | "eula"
     ) {
         if key == "eula" {
             cubecli_core::managed_files::write_eula(

@@ -65,6 +65,29 @@ pub fn properties_port(properties_path: &Path) -> Option<u16> {
     None
 }
 
+/// Refuse to boot when something already listens on the project's RCON port.
+/// Vanilla only *logs* a failed rcon bind and runs RCON-less — console,
+/// RCON-based stop, whitelist, and ops would all silently degrade. The usual
+/// cause is a second cubecli project: every project's default rcon.port is
+/// 25575. A connection that is *refused* means the port is free (TIME_WAIT
+/// sockets don't accept connections), so this cannot false-positive on a
+/// freshly stopped server.
+pub fn ensure_rcon_port_free(properties_path: &Path) -> RtResult<()> {
+    let Some(port) = properties_port(properties_path) else {
+        return Ok(()); // no managed properties yet — nothing to guard
+    };
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        Ok(_) => Err(RuntimeError::Other(format!(
+            "rcon port {port} is already in use — the server would boot without a working console. \
+             Another server (often another cubecli project) owns it; \
+             move this project's port with `cubecli project config rcon-port=<free port>` \
+             and start again"
+        ))),
+        Err(_) => Ok(()),
+    }
+}
+
 #[async_trait]
 impl RuntimeBackend for NativeBackend {
     fn id(&self) -> RuntimeId {
@@ -94,6 +117,13 @@ impl RuntimeBackend for NativeBackend {
         // Keep managed files consistent before boot (idempotent).
         cubecli_core::managed_files::write_eula(project.layout(), true)?;
         cubecli_core::managed_files::sync_server_properties(meta, project.layout())?;
+        // A taken RCON port means a console-less server — fail loudly here
+        // instead of letting vanilla log a BindException and limp on.
+        ensure_rcon_port_free(&project.layout().root().join("server.properties")).map_err(|e| {
+            CoreError::Runtime(format!(
+                "cannot start: {e} — hint: pick a free rcon port per running server"
+            ))
+        })?;
 
         let java = self
             .locator
@@ -205,5 +235,52 @@ impl RuntimeBackend for NativeBackend {
 
     async fn read_logs(&self, project: &ProjectHandle, lines: usize) -> Result<Vec<String>> {
         tail::last_lines(&project.layout().server_log(), lines).map_err(CoreError::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn properties_with_port(dir: &Path, port: u16) -> std::path::PathBuf {
+        let path = dir.join("server.properties");
+        std::fs::write(&path, format!("rcon.port={port}\n")).unwrap();
+        path
+    }
+
+    #[test]
+    fn rcon_port_free_when_nothing_listens() {
+        let tmp = tempfile::tempdir().unwrap();
+        // port 9 (discard) is never listened on in test environments
+        assert!(ensure_rcon_port_free(&properties_with_port(tmp.path(), 9)).is_ok());
+        // a missing properties file is not an error either
+        assert!(ensure_rcon_port_free(&tmp.path().join("absent.properties")).is_ok());
+    }
+
+    #[test]
+    fn rcon_port_taken_is_a_loud_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let err = ensure_rcon_port_free(&properties_with_port(tmp.path(), port)).unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains(&format!("rcon port {port} is already in use")),
+            "{message}"
+        );
+        assert!(
+            message.contains("rcon-port"),
+            "{message} should hint at the fix"
+        );
+    }
+
+    #[test]
+    fn properties_port_parses_and_tolerates_junk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.properties");
+        std::fs::write(&path, "# comment\nmotd=hi\nrcon.port= 25590 \n").unwrap();
+        assert_eq!(properties_port(&path), Some(25590));
+        std::fs::write(&path, "no-rcon-here\n").unwrap();
+        assert_eq!(properties_port(&path), None);
     }
 }

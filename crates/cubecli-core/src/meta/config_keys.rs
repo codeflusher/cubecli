@@ -49,6 +49,11 @@ pub const KEYS: &[KeyInfo] = &[
         description: "server port",
     },
     KeyInfo {
+        name: "rcon-port",
+        kind: "int",
+        description: "RCON port (loopback console) — must be unique per running server",
+    },
+    KeyInfo {
         name: "pvp",
         kind: "bool",
         description: "enable PvP",
@@ -93,6 +98,7 @@ pub fn get(meta: &ProjectMeta, key: &str) -> Result<String> {
         "auto-backup-rule" => meta.backup.rule.clone(),
         "auto-backup-limit" => meta.backup.limit.to_string(),
         "port" => meta.runtime.port.to_string(),
+        "rcon-port" => meta.runtime.rcon_port.to_string(),
         "pvp" => meta.runtime.pvp.to_string(),
         "restart-policy" => meta.runtime.restart_policy.slug().to_string(),
         "restart-cron" => meta.runtime.restart_cron.clone(),
@@ -170,6 +176,25 @@ pub fn set(meta: &mut ProjectMeta, key: &str, value: &str) -> Result<Vec<String>
             }
             meta.runtime.port = port;
             warnings.push("port changed — restart the server to apply".into());
+        }
+        "rcon-port" => {
+            let port: u16 = value.parse().map_err(|_| {
+                CoreError::invalid_config(key, format!("`{value}` is not a valid port"))
+            })?;
+            if port == 0 {
+                return Err(CoreError::invalid_config(
+                    key,
+                    "must be between 1 and 65535",
+                ));
+            }
+            if port == meta.runtime.port {
+                return Err(CoreError::invalid_config(
+                    key,
+                    "must differ from the server port",
+                ));
+            }
+            meta.runtime.rcon_port = port;
+            warnings.push("rcon-port changed — restart the server to apply".into());
         }
         "pvp" => {
             meta.runtime.pvp = parse_bool(key, value)?;
@@ -316,6 +341,19 @@ mod tests {
         assert_eq!(meta.runtime.port, 25575);
         assert_eq!(meta.runtime.rcon_port, 25576);
         assert!(warnings.iter().any(|w| w.contains("25576")));
+    }
+
+    #[test]
+    fn set_rcon_port_roundtrip_and_guards() {
+        let mut meta = ProjectMeta::default();
+        set(&mut meta, "rcon-port", "25590").unwrap();
+        assert_eq!(meta.runtime.rcon_port, 25590);
+        assert_eq!(get(&meta, "rcon-port").unwrap(), "25590");
+
+        // may not collide with the server port
+        assert!(set(&mut meta, "rcon-port", "25565").is_err());
+        assert!(set(&mut meta, "rcon-port", "0").is_err());
+        assert!(set(&mut meta, "rcon-port", "high").is_err());
     }
 
     #[test]

@@ -16,6 +16,7 @@ cargo test -p cubecli --test cli_e2e         # a specific integration suite
 CUBECLI_LIVE=1 cargo test -p cubecli --test cli_live   # live-API specs (opt-in, slow, real downloads)
 cargo llvm-cov --workspace --summary-only    # coverage (needs cargo-llvm-cov)
 cargo install --path crates/cubecli          # install the binary
+cd crates/cubegui && bun run tauri dev       # GUI shell dev (Tauri + vite frontend; bun, not npm)
 ```
 
 Live-API specs (`cli_live.rs`, `daemon_live.rs`) are `#[ignore]`d and gated behind `CUBECLI_LIVE=1`; CI-equivalent workflow is the default offline suite. `CUBECLI_NO_DOWNLOAD=1` makes the binary skip network provisioning (used by e2e tests); `CUBECLI_CURSEFORGE_KEY` can supply the CurseForge key via env.
@@ -24,12 +25,13 @@ There is no rustfmt/clippy config — plain `cargo fmt` / `cargo clippy` default
 
 ## Architecture
 
-Five-crate workspace with a strict one-directional dependency graph:
+Six-crate workspace with a strict one-directional dependency graph:
 
 ```
 cubecli (bin, composition root) ──> providers ──┐
                      ├──────────> runtime ──────┼──> core
                      └──────────> tui ──────────┘
+cubegui (Tauri GUI shell; leaf — no deps on other crates yet)
 ```
 
 - **cubecli-core** — pure domain, no HTTP/sockets/process spawning. Holds `.cubecli.meta` model + schema migrations, typed config keys, `server.properties` editor, schedule engine (cron + `Nd/Kh/Mm/Ts` durations), backup engine, the daemon decision function, and **every cross-crate trait** in `traits/` (`ServerCoreProvider`, `AddonSource`, `RuntimeBackend`, `JavaLocator`, `JavaProvisioner`, `ProgressReporter`). If you need a new seam between crates, the trait goes here.
@@ -37,6 +39,7 @@ cubecli (bin, composition root) ──> providers ──┐
 - **cubecli-runtime** — process control: native backend (setsid + pidfile + hand-rolled Source RCON client), docker compose backend, launchd/systemd/schtasks service install, host probes (WSL, systemd, docker).
 - **cubecli-tui** — ratatui screens (create wizard, backup-restore picker, addon search/install). Step-based, tested against ratatui `TestBackend`.
 - **cubecli** — the binary: clap CLI (`cli.rs`), command implementations (`commands/`), and `context.rs`, the **composition root** (`AppContext` wires concrete implementations into core traits). The daemon's tick loop also lives here.
+- **cubegui** — Tauri 2 desktop GUI shell (early scaffold, nothing wired to the CLI yet). The Rust crate is `crates/cubegui/src-tauri`; the vite frontend lives in the parent `crates/cubegui/` — that's why the root workspace lists `src-tauri` as an explicit member and `exclude`s the frontend dir (the `crates/*` glob would otherwise fail on a member without `Cargo.toml`). The workspace uses `resolver = "3"` (MSRV-aware): latest Tauri releases need rustc 1.90, so the lock stays on 1.88-compatible ones (tauri 2.11.x) — don't `cargo update` the Tauri subtree while the 1.88.0 toolchain pin holds; bump the pin first if newer Tauri is needed. When the GUI needs domain logic, depend on `cubecli-core` (all traits live there).
 
 ### Conventions that span files
 
