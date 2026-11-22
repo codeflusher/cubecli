@@ -15,9 +15,10 @@ use crate::output::ConsoleProgress;
 
 pub async fn create(
     path: Option<PathBuf>,
-    yes: bool,
+    mut yes: bool,
     core: Option<String>,
     mc_version: Option<String>,
+    from_pack: Option<PathBuf>,
 ) -> Result<(), UserError> {
     let root = path.unwrap_or_else(|| PathBuf::from("."));
     let layout = ProjectLayout::new(&root);
@@ -62,18 +63,57 @@ pub async fn create(
     let ctx = AppContext::load()?;
     let slug = dir_slug(&root);
 
+    // A pack drives the project shape (core + MC version, unless explicitly
+    // overridden) and implies non-interactive creation.
+    let bundle = match &from_pack {
+        Some(pack_path) => {
+            let bundle = crate::commands::pack::load_bundle(pack_path)?;
+            crate::commands::pack::guard_pack_sources(&ctx, &bundle)?;
+            yes = true;
+            Some(bundle)
+        }
+        None => None,
+    };
+    if (core.is_some() || mc_version.is_some()) && !yes {
+        return Err(UserError::new("--core/--mc-version need --yes")
+            .with_hint("or use --from-pack, which implies non-interactive creation"));
+    }
+
     let answers = if yes {
         // Non-interactive defaults; the exact latest build resolves at provision.
         let mut a = WizardAnswers::defaults(slug);
+        // The pack names the core + MC version; explicit flags win.
+        if let Some(bundle) = &bundle {
+            println!(
+                "creating from pack `{}` ({} {})",
+                if bundle.doc.name.is_empty() {
+                    "?"
+                } else {
+                    &bundle.doc.name
+                },
+                bundle.doc.core.slug(),
+                bundle.doc.mc_version
+            );
+            a.core = Some(bundle.doc.core);
+            a.mc_version = Some(bundle.doc.mc_version.clone());
+        }
         let core_kind = match core.as_deref() {
             Some(name) => CoreKind::parse(name).ok_or_else(|| {
                 UserError::new(format!("unknown core `{name}`"))
                     .with_hint("one of: vanilla, paper, purpur, fabric, neoforge, forge")
             })?,
-            None => CoreKind::Paper,
+            None => bundle
+                .as_ref()
+                .map(|b| b.doc.core)
+                .unwrap_or(CoreKind::Paper),
         };
         a.core = Some(core_kind);
-        a.mc_version = Some(mc_version.unwrap_or_else(|| "1.21.8".into()));
+        a.mc_version = Some(
+            mc_version
+                .clone()
+                .or_else(|| bundle.as_ref().map(|b| b.doc.mc_version.clone()))
+                .unwrap_or_else(|| "1.21.8".into()),
+        );
         a
     } else {
         match cubecli_tui::run_wizard(WizardAnswers::defaults(slug), wizard_fetcher(&ctx)).await {
@@ -155,6 +195,17 @@ pub async fn create(
     // integration suite; `project start` provisions on demand later).
     if std::env::var("CUBECLI_NO_DOWNLOAD").as_deref() == Ok("1") {
         println!("CUBECLI_NO_DOWNLOAD set — core download deferred to first start");
+        // Overrides are pure fs — they still apply so offline tests see the
+        // final layout; mod installs defer to the network path.
+        if let Some(bundle) = &bundle {
+            let overrides =
+                cubecli_core::pipeline::pack::apply_overrides(&layout, &meta, &bundle.overrides)
+                    .map_err(UserError::from)?;
+            println!(
+                "  pack: {} override file(s) applied (mod installs deferred to first start)",
+                overrides.copied.len()
+            );
+        }
         return Ok(());
     }
     println!(
@@ -187,6 +238,24 @@ pub async fn create(
     meta.server.java_version = report.java.feature;
     meta.save(layout.meta_file())?;
 
+    // The pack's mods + overrides land after provisioning (the pack's
+    // downloads need the network and the target dirs to exist).
+    let pack_install = match &bundle {
+        Some(bundle) => {
+            let mut handle = cubecli_core::ProjectHandle::open(ProjectLayout::new(&root))
+                .map_err(UserError::from)?;
+            let (install, overrides) =
+                crate::commands::pack::install_bundle(&ctx, &mut handle, bundle).await?;
+            crate::commands::pack::print_pack_report(
+                &install,
+                &overrides,
+                &crate::commands::tools::ReportChannel::Stdout,
+            );
+            Some(install)
+        }
+        None => None,
+    };
+
     println!(
         "created project `{}` in {}",
         meta.project.slug,
@@ -204,6 +273,13 @@ pub async fn create(
         on_off(meta.runtime.pvp),
         meta.runtime.restart_policy.slug()
     );
+    if let Some(install) = &pack_install {
+        println!(
+            "  pack: {} mod(s) installed, {} failed",
+            install.installed.len(),
+            install.failed.len()
+        );
+    }
     if !meta.server.eula_accepted {
         println!("  note: EULA not accepted yet — `project start` will refuse until it is");
     }

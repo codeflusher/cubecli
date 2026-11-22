@@ -12,7 +12,7 @@ use crate::meta::ProjectMeta;
 use crate::model::{AddonKind, AddonSourceId, InstalledAddon};
 use crate::modlist::{ModlistEntry, NotFoundEntry};
 use crate::project::ProjectHandle;
-use crate::traits::addon_source::{AddonProject, AddonSource, ServerSide};
+use crate::traits::addon_source::{AddonProject, AddonSource, IdentifiedFile, ServerSide};
 
 /// Resolves an [`AddonSourceId`] to a usable source. The bin wires this to
 /// its registry; tests use canned maps.
@@ -30,13 +30,17 @@ pub struct ScanReport {
 
 /// Identify every jar in `root` (+ `root/mods`) against `source`. Unresolvable
 /// jars land in `not_found` with the file name as label; one failing lookup
-/// never aborts the export.
+/// never aborts the export. Identification runs concurrently (each jar costs
+/// 2–3 API calls) but classification stays in scan order, so output and
+/// progress remain deterministic.
 pub async fn export_from_scan(
     root: &Path,
     source: &dyn AddonSource,
     server_only: bool,
     on_progress: &dyn Fn(usize, usize, &Path),
 ) -> Result<ScanReport> {
+    const IDENTIFY_CONCURRENCY: usize = 8;
+
     let jars = crate::modlist::scan_jars(root);
     if jars.is_empty() {
         return Err(CoreError::not_found(
@@ -55,10 +59,29 @@ pub async fn export_from_scan(
     };
     let source_slug = source.id().slug();
 
-    for (index, jar) in jars.iter().enumerate() {
-        on_progress(index, total, jar);
-        let label = jar.strip_prefix(root).unwrap_or(jar).display().to_string();
-        let identified = match source.identify_file(jar).await {
+    // Concurrent identification; `buffer_unordered` completes out of order,
+    // so results carry their index and are re-sorted into scan order.
+    use futures_util::StreamExt;
+    let mut identified: Vec<(usize, crate::Result<Option<IdentifiedFile>>)> =
+        futures_util::stream::iter(jars.iter().cloned().enumerate().map(
+            |(index, jar)| async move {
+                let result = source.identify_file(&jar).await;
+                (index, result)
+            },
+        ))
+        .buffer_unordered(IDENTIFY_CONCURRENCY)
+        .collect()
+        .await;
+    identified.sort_by_key(|(index, _)| *index);
+    let identified = identified
+        .into_iter()
+        .map(|(_index, result)| result)
+        .collect::<Vec<_>>();
+
+    for (index, (jar, identified)) in jars.iter().cloned().zip(identified).enumerate() {
+        on_progress(index, total, &jar);
+        let label = jar.strip_prefix(root).unwrap_or(&jar).display().to_string();
+        let identified = match identified {
             Ok(identified) => identified,
             Err(e) => {
                 report.not_found.push(NotFoundEntry {

@@ -115,6 +115,17 @@ pub trait AddonSource: Send + Sync {
 
     async fn resolve(&self, slug: &str) -> Result<AddonProject>;
 
+    /// Resolve a project by its provider-internal id (used by third-party
+    /// pack imports that only know `projectID`/`fileID`). Default:
+    /// unsupported.
+    async fn resolve_id(&self, provider_id: &str) -> Result<AddonProject> {
+        let _ = provider_id;
+        Err(crate::error::CoreError::Unsupported {
+            service: "addon-source",
+            reason: "project lookup by id".into(),
+        })
+    }
+
     /// Free-text search scoped to an addon kind, best matches first.
     async fn search(&self, query: &str, kind: AddonKind) -> Result<Vec<AddonSearchHit>>;
 

@@ -26,12 +26,15 @@ pub enum Command {
         /// Skip the wizard and accept defaults (non-interactive)
         #[arg(long)]
         yes: bool,
-        /// With --yes: server core (vanilla|paper|purpur|fabric|neoforge|forge)
-        #[arg(long, requires = "yes")]
+        /// With --yes (or --from-pack): server core (vanilla|paper|purpur|fabric|neoforge|forge)
+        #[arg(long)]
         core: Option<String>,
-        /// With --yes: Minecraft version
-        #[arg(long, requires = "yes")]
+        /// With --yes (or --from-pack): Minecraft version
+        #[arg(long)]
         mc_version: Option<String>,
+        /// Create from a modpack file (.cubepack.json, CurseForge zip, .mrpack) — implies --yes
+        #[arg(long)]
+        from_pack: Option<PathBuf>,
     },
     /// Configure Java runtimes and addon sources
     Setup {
@@ -205,6 +208,23 @@ pub enum ProjectCommand {
         /// Decode INPUT as base64 first
         #[arg(long)]
         base64: bool,
+    },
+    /// Export the installed mods as a modpack (cubecli JSON or Modrinth .mrpack)
+    ExportModpack {
+        /// Write to this file (default <slug>.cubepack.json or <slug>.mrpack)
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+        /// Pack format: own (cubecli JSON) or mrpack (Modrinth)
+        #[arg(long)]
+        format: Option<String>,
+    },
+    /// Import a modpack: cubecli JSON, CurseForge zip, or Modrinth .mrpack
+    ImportModpack {
+        /// Path to the pack file
+        pack: PathBuf,
+        /// List what would be installed without touching the project (offline)
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 

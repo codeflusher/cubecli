@@ -1133,6 +1133,126 @@ async fn curseforge_identify_needs_the_api_key() {
 }
 
 // ------------------------------------------------------------------------------------------------
+// concurrent fetch_many
+
+#[tokio::test]
+async fn http_fetch_many_bounds_concurrency() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![0u8; 1024])
+                // hold each response open so overlap is observable
+                .set_delay(std::time::Duration::from_millis(100)),
+        )
+        .mount(&server)
+        .await;
+
+    let fetcher = cubecli_providers::download::HttpFetcher::new(client());
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs: Vec<cubecli_core::pipeline::FetchJob> = (0..6)
+        .map(|i| cubecli_core::pipeline::FetchJob {
+            url: format!("{}/f{i}", server.uri()).parse().unwrap(),
+            checksum: None,
+            dest: tmp.path().join(format!("f{i}")),
+        })
+        .collect();
+
+    use cubecli_core::traits::progress::ProgressReporter as _;
+    let noop = Noop;
+    let started = std::time::Instant::now();
+    let results = cubecli_core::pipeline::FileFetcher::fetch_many(&fetcher, &jobs, 3, &noop).await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(results.len(), 6);
+    assert!(
+        results.iter().all(|(index, r)| r.is_ok()),
+        "every job succeeds: {results:?}"
+    );
+    for i in 0..6 {
+        assert_eq!(results[i].0, i, "input order preserved");
+        assert!(tmp.path().join(format!("f{i}")).exists());
+    }
+    // six 100ms downloads with limit 3 → two waves ≈ 200ms. Sequential ≈ 600ms,
+    // fully unbounded ≈ 100ms.
+    assert!(
+        elapsed >= std::time::Duration::from_millis(150),
+        "limit must bound concurrency: {elapsed:?}"
+    );
+    assert!(
+        elapsed <= std::time::Duration::from_millis(450),
+        "fetches must actually overlap: {elapsed:?}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
+// resolve_id (third-party pack imports)
+
+#[tokio::test]
+async fn curseforge_resolve_id_returns_slug_and_title() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/mods/238222"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": {"id": 238222, "slug": "jei", "name": "Just Enough Items"}
+        })))
+        .mount(&server)
+        .await;
+
+    let source = cubecli_providers::curseforge::CurseForgeSource::with_base(
+        client(),
+        format!("{}/v1", server.uri()),
+        cf_key(),
+        tempfile::tempdir().unwrap().path().to_path_buf(),
+    );
+    let project = source.resolve_id("238222").await.unwrap();
+    assert_eq!(project.slug, "jei");
+    assert_eq!(project.provider_id, "238222");
+    assert_eq!(project.title, "Just Enough Items");
+}
+
+#[tokio::test]
+async fn curseforge_resolve_id_needs_the_api_key() {
+    let server = MockServer::start().await;
+    let source = cubecli_providers::curseforge::CurseForgeSource::with_base(
+        client(),
+        server.uri(),
+        cf_no_key(),
+        tempfile::tempdir().unwrap().path().to_path_buf(),
+    );
+    let err = source.resolve_id("1").await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            cubecli_core::CoreError::Auth {
+                service: "curseforge"
+            }
+        ),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn modrinth_resolve_id_accepts_project_id() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v2/project/AANobbMI"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "slug": "sodium", "id": "AANobbMI", "title": "Sodium", "description": "fast"
+        })))
+        .mount(&server)
+        .await;
+
+    let source = cubecli_providers::modrinth::ModrinthSource::with_base(
+        client(),
+        format!("{}/v2", server.uri()),
+    );
+    let project = source.resolve_id("AANobbMI").await.unwrap();
+    assert_eq!(project.slug, "sodium");
+    assert_eq!(project.provider_id, "AANobbMI");
+}
+
+// ------------------------------------------------------------------------------------------------
 // http helpers
 
 #[test]

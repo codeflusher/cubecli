@@ -27,6 +27,36 @@ pub trait FileFetcher: Send + Sync {
         dest: &Path,
         progress: &dyn ProgressReporter,
     ) -> Result<()>;
+
+    /// Fetch every job with bounded concurrency. Returns one result per job
+    /// keyed by INPUT order (never completion order). Per-job failures do
+    /// not stop the batch — collect and let the caller decide. The default
+    /// runs sequentially; implementations may download in parallel, in
+    /// which case per-file progress lines interleave.
+    async fn fetch_many(
+        &self,
+        jobs: &[FetchJob],
+        _limit: usize,
+        progress: &dyn ProgressReporter,
+    ) -> Vec<(usize, Result<()>)> {
+        let mut out = Vec::with_capacity(jobs.len());
+        for (index, job) in jobs.iter().enumerate() {
+            let result = self
+                .fetch(&job.url, job.checksum.as_ref(), &job.dest, progress)
+                .await;
+            out.push((index, result));
+        }
+        out
+    }
+}
+
+/// One batched download request (see [`FileFetcher::fetch_many`]).
+#[derive(Debug, Clone)]
+pub struct FetchJob {
+    pub url: Url,
+    pub checksum: Option<Checksum>,
+    /// Absolute destination path.
+    pub dest: PathBuf,
 }
 
 /// What provisioning produced.

@@ -356,6 +356,12 @@ impl AddonSource for ModrinthSource {
         self.identify(path).await.map_err(Into::into)
     }
 
+    /// Modrinth accepts project ids wherever a slug is expected.
+    async fn resolve_id(&self, provider_id: &str) -> Result<AddonProject> {
+        let json = self.project_json(provider_id).await?;
+        Ok(Self::parse_project(provider_id, &json)?)
+    }
+
     async fn server_side(&self, project: &AddonProject) -> Result<Option<ServerSide>> {
         let key = if project.provider_id.is_empty() {
             project.slug.as_str()

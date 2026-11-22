@@ -127,39 +127,19 @@ pub async fn install_addon(
         .display()
         .to_string();
 
-    if let Some(existing) = project.meta().find_installed(&request.slug).cloned() {
-        let old = project
-            .layout()
-            .root()
-            .join(&existing.dir)
-            .join(&existing.file);
-        if old != dest_dir.join(&entry.file_name) {
-            let _ = std::fs::remove_file(&old);
-        }
-        project
-            .meta_mut()
-            .addons
-            .installed
-            .retain(|a| a.slug != existing.slug);
-    }
+    remove_replaced(project, &request.slug, &dest_dir.join(&entry.file_name));
 
     std::fs::create_dir_all(&dest_dir).map_err(|e| CoreError::io(&dest_dir, e))?;
     let downloaded = source.download(entry, &dest_dir).await?;
 
-    let installed = InstalledAddon {
-        slug: addon_project.slug.clone(),
-        source_id: source.id(),
-        provider_id: addon_project.provider_id.clone(),
-        kind: request.kind,
-        version: entry.version.clone(),
-        file: downloaded.file_name.clone(),
-        dir: dir_relative,
-        sha1: entry.checksum.as_ref().map(|c| match c {
-            Checksum::Sha1(h) | Checksum::Sha256(h) | Checksum::Md5(h) => h.clone(),
-        }),
-        installed_at: Utc::now(),
-        deps: Vec::new(),
-    };
+    let installed = build_record(
+        source.id(),
+        &addon_project,
+        request.kind,
+        entry,
+        &dir_relative,
+        &downloaded.file_name,
+    );
 
     // Required dependencies, accepted one by one (skipped when installed).
     // Sub-recursions record themselves in meta; the parent is pushed last so
@@ -205,6 +185,54 @@ pub async fn install_addon(
     let mut records = vec![installed];
     records.append(&mut dep_records);
     Ok(records)
+}
+
+/// Drop a replaced install: the stale meta record goes away and the old file
+/// on disk is removed when it differs from the new location (best-effort —
+/// a stale jar is ugly, not fatal). Shared by `install_addon` and the pack
+/// installer.
+pub(crate) fn remove_replaced(project: &mut ProjectHandle, slug: &str, new_path: &std::path::Path) {
+    if let Some(existing) = project.meta().find_installed(slug).cloned() {
+        let old = project
+            .layout()
+            .root()
+            .join(&existing.dir)
+            .join(&existing.file);
+        if old != new_path {
+            let _ = std::fs::remove_file(&old);
+        }
+        project
+            .meta_mut()
+            .addons
+            .installed
+            .retain(|a| a.slug != existing.slug);
+    }
+}
+
+/// Build the meta record for a resolved, downloaded entry. Shared by
+/// `install_addon` and the pack installer.
+pub(crate) fn build_record(
+    source_id: crate::model::AddonSourceId,
+    addon: &AddonProject,
+    kind: AddonKind,
+    entry: &crate::traits::addon_source::AddonFileEntry,
+    dir_relative: &str,
+    file_name: &str,
+) -> InstalledAddon {
+    InstalledAddon {
+        slug: addon.slug.clone(),
+        source_id,
+        provider_id: addon.provider_id.clone(),
+        kind,
+        version: entry.version.clone(),
+        file: file_name.to_string(),
+        dir: dir_relative.to_string(),
+        sha1: entry.checksum.as_ref().map(|c| match c {
+            Checksum::Sha1(h) | Checksum::Sha256(h) | Checksum::Md5(h) => h.clone(),
+        }),
+        installed_at: Utc::now(),
+        deps: Vec::new(),
+    }
 }
 
 /// Remove an installed addon by slug: delete the file, drop the meta record.

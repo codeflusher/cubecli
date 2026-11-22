@@ -33,7 +33,8 @@ async fn dispatch(command: Command) -> CmdResult {
             yes,
             core,
             mc_version,
-        } => commands::create::create(path, yes, core, mc_version).await,
+            from_pack,
+        } => commands::create::create(path, yes, core, mc_version, from_pack).await,
         Command::Setup { command } => match command {
             SetupCommand::Java { command } => commands::setup::java(command).await,
             SetupCommand::Curseforge { key } => commands::setup::curseforge(key).await,
@@ -94,5 +95,11 @@ async fn project(command: ProjectCommand) -> CmdResult {
             input_file,
             base64,
         } => commands::project::import_modlist(&ctx, input, input_file, base64).await,
+        ExportModpack { output, format } => {
+            commands::pack::export_modpack(&ctx, output, format).await
+        }
+        ImportModpack { pack, dry_run } => {
+            commands::pack::import_modpack(&ctx, pack, dry_run).await
+        }
     }
 }

@@ -167,6 +167,31 @@ impl CurseForgeSource {
         Url::parse(raw).map_err(|e| ProviderError::Other(format!("bad CF cdn url: {e}")))
     }
 
+    /// Look a project up by its provider-internal id (CurseForge pack
+    /// imports only know `projectID`/`fileID`).
+    pub async fn mod_by_id(&self, project_id: &str) -> PResult<AddonProject> {
+        let json = self.get(&format!("/mods/{project_id}")).await?;
+        let data = json.get("data").ok_or_else(|| {
+            ProviderError::not_found("curseforge", format!("mod id {project_id}"))
+        })?;
+        let slug = data
+            .get("slug")
+            .and_then(Value::as_str)
+            .unwrap_or(project_id)
+            .to_string();
+        let title = data
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(&slug)
+            .to_string();
+        Ok(AddonProject {
+            slug,
+            provider_id: project_id.to_string(),
+            title,
+            description: String::new(),
+        })
+    }
+
     /// Identify a local jar by its CurseForge murmur2 fingerprint:
     /// `POST /fingerprints` → mod id → `/mods/{id}` (slug) →
     /// `/mods/{id}/files/{file}` (client-side flag). An unmatched
@@ -477,6 +502,10 @@ impl AddonSource for CurseForgeSource {
 
     async fn identify_file(&self, path: &Path) -> Result<Option<IdentifiedFile>> {
         self.identify(path).await.map_err(Into::into)
+    }
+
+    async fn resolve_id(&self, provider_id: &str) -> Result<AddonProject> {
+        self.mod_by_id(provider_id).await.map_err(Into::into)
     }
 
     // `server_side` keeps the default Ok(None): CurseForge has no

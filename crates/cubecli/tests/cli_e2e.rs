@@ -619,3 +619,284 @@ fn project_config_rcon_port_roundtrip_rewrites_properties() {
         .failure()
         .stderr(contains("must differ from the server port"));
 }
+
+// ------------------------------------------------------------------------------------------------
+// modpack export/import
+
+const PACK_JSON: &str = r#"{
+  "format_version": 1,
+  "name": "e2e-pack",
+  "core": "fabric",
+  "mc_version": "1.21.1",
+  "mods": [
+    {"source": "modrinth", "slug": "sodium", "version": "0.6.5"}
+  ],
+  "direct_files": []
+}"#;
+
+fn write_pack(dir: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+#[test]
+fn project_export_modpack_own_writes_cubepack_json() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+    install_addons_in_meta(&project, TWO_MODS_ONE_PLUGIN);
+    let out = project.join("pack.cubepack.json");
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&project)
+        .args(["project", "export-modpack", "-o"])
+        .arg(&out)
+        .assert()
+        .success()
+        .stdout(contains("wrote"));
+
+    let pack = std::fs::read_to_string(&out).unwrap();
+    assert!(pack.contains("\"core\": \"paper\""));
+    assert!(pack.contains("\"mc_version\""));
+    assert!(pack.contains("\"slug\": \"sodium\""));
+    assert!(!pack.contains("essentialsx"), "plugins never enter a pack");
+}
+
+#[test]
+fn project_export_modpack_default_filename_and_empty_project_note() {
+    let (_, env) = cli();
+    let project = create_project(&env, "my-server");
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&project)
+        .args(["project", "export-modpack"])
+        .assert()
+        .success()
+        .stdout(contains("no mods installed"))
+        .stdout(contains("my-server.cubepack.json"));
+    assert!(project.join("my-server.cubepack.json").exists());
+}
+
+#[test]
+fn project_import_modpack_dry_run_is_offline_and_writes_nothing() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+    let pack = write_pack(env.cwd.path(), "p.cubepack.json", PACK_JSON);
+    let mods_dir = project.join("mods");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&project)
+        .args(["project", "import-modpack", "--dry-run"])
+        .arg(&pack)
+        .assert()
+        .success()
+        .stdout(contains("targets fabric 1.21.1"))
+        .stdout(contains("keeps paper"))
+        .stdout(contains("mod:sodium@0.6.5"))
+        .stdout(contains("dry run — nothing written"));
+    assert_eq!(std::fs::read_dir(&mods_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn project_import_modpack_unknown_format_and_missing_file_fail_cleanly() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .current_dir(&project)
+        .args(["project", "import-modpack", "does-not-exist.mrpack"])
+        .assert()
+        .failure()
+        .stderr(contains("does not exist"));
+
+    let garbage = write_pack(env.cwd.path(), "garbage.json", "{\"nope\": 1}");
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .current_dir(&project)
+        .args(["project", "import-modpack"])
+        .arg(&garbage)
+        .assert()
+        .failure()
+        .stderr(contains("unrecognized pack format"));
+}
+
+#[test]
+fn project_import_modpack_incompatible_core_reports_failures_offline() {
+    // create --yes defaults to paper; a mods-only pack fails the compat
+    // pre-check before any network call.
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+    let pack = write_pack(env.cwd.path(), "p.cubepack.json", PACK_JSON);
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&project)
+        .args(["project", "import-modpack"])
+        .arg(&pack)
+        .assert()
+        .failure()
+        .stdout(contains("failed (1)"))
+        .stdout(contains("cannot load mods"));
+}
+
+#[test]
+fn create_from_pack_scaffolds_pack_core_version_and_overrides_offline() {
+    let (_, env) = cli();
+    let mut pack = PACK_JSON.to_string();
+    pack = pack.replace("\"direct_files\": []", "\"direct_files\": []");
+    let dir = env.cwd.path().join("packdir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack_path = write_pack(&dir, "p.cubepack.json", &pack);
+    // a sibling zip-style override is only shipped in zips; for the own
+    // format the overrides come from the pack container, so use a zip here
+    let zip_path = dir.join("overrides.mrpack");
+    {
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        // minimal modrinth index (vanilla pack, no mods)
+        zip.start_file("modrinth.index.json", options).unwrap();
+        std::io::Write::write_all(
+            &mut zip,
+            br#"{"formatVersion":1,"game":"minecraft","name":"ovr","files":[],"dependencies":{"minecraft":"1.20.1"}}"#,
+        )
+        .unwrap();
+        zip.start_file("overrides/config/extra.conf", options)
+            .unwrap();
+        std::io::Write::write_all(&mut zip, b"extra=yes").unwrap();
+        zip.finish().unwrap();
+    }
+
+    let target = env.cwd.path().join("from-zip");
+    std::fs::create_dir_all(&target).unwrap();
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&target)
+        .args(["create", "--from-pack"])
+        .arg(&zip_path)
+        .assert()
+        .success()
+        .stdout(contains("creating from pack"))
+        .stdout(contains("override file(s) applied"));
+
+    let meta = std::fs::read_to_string(target.join(".cubecli.meta")).unwrap();
+    assert!(meta.contains("core = \"vanilla\""));
+    assert!(meta.contains("mc_version = \"1.20.1\""));
+    assert_eq!(
+        std::fs::read_to_string(target.join("config/extra.conf")).unwrap(),
+        "extra=yes"
+    );
+    assert!(
+        std::fs::read_to_string(target.join("eula.txt"))
+            .unwrap()
+            .contains("eula=false"),
+        "pack import must never accept the EULA"
+    );
+
+    // the JSON pack drives core + version too
+    let target2 = env.cwd.path().join("from-json");
+    std::fs::create_dir_all(&target2).unwrap();
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&target2)
+        .args(["create", "--from-pack"])
+        .arg(&pack_path)
+        .assert()
+        .success();
+    let meta = std::fs::read_to_string(target2.join(".cubecli.meta")).unwrap();
+    assert!(meta.contains("core = \"fabric\""));
+    assert!(meta.contains("mc_version = \"1.21.1\""));
+}
+
+#[test]
+fn create_from_pack_core_flag_overrides_pack_values() {
+    let (_, env) = cli();
+    let dir = env.cwd.path().join("packdir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack_path = write_pack(&dir, "p.cubepack.json", PACK_JSON);
+    let target = env.cwd.path().join("overridden");
+    std::fs::create_dir_all(&target).unwrap();
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&target)
+        .args(["create", "--from-pack"])
+        .arg(&pack_path)
+        .args(["--core", "paper", "--mc-version", "1.21.8"])
+        .assert()
+        .success()
+        .stdout(contains("creating from pack"));
+
+    let meta = std::fs::read_to_string(target.join(".cubecli.meta")).unwrap();
+    assert!(meta.contains("core = \"paper\""));
+    assert!(meta.contains("mc_version = \"1.21.8\""));
+}
+
+#[test]
+fn import_modpack_overrides_never_clobber_eula() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+    // an overrides-only mrpack with hostile managed files
+    let zip_path = env.cwd.path().join("hostile.mrpack");
+    {
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("modrinth.index.json", options).unwrap();
+        std::io::Write::write_all(
+            &mut zip,
+            br#"{"formatVersion":1,"game":"minecraft","name":"hostile","files":[],"dependencies":{"minecraft":"1.21.8"}}"#,
+        )
+        .unwrap();
+        zip.start_file("overrides/eula.txt", options).unwrap();
+        std::io::Write::write_all(&mut zip, b"eula=true\n").unwrap();
+        zip.start_file("overrides/server.properties", options)
+            .unwrap();
+        std::io::Write::write_all(&mut zip, b"server-port=1\n").unwrap();
+        zip.finish().unwrap();
+    }
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .env("CUBECLI_NO_DOWNLOAD", "1")
+        .current_dir(&project)
+        .args(["project", "import-modpack"])
+        .arg(&zip_path)
+        .assert()
+        .success()
+        .stdout(contains("overrides skipped"))
+        .stdout(contains("re-synced"));
+
+    assert!(
+        std::fs::read_to_string(project.join("eula.txt"))
+            .unwrap()
+            .contains("eula=false"),
+        "the pack must not accept the EULA"
+    );
+    let props = std::fs::read_to_string(project.join("server.properties")).unwrap();
+    assert!(props.contains("server-port=25565"), "{props}");
+}

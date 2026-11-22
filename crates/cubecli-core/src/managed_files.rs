@@ -132,6 +132,7 @@ pub fn write_player_lists(
         layout,
         resolve,
         &mut unresolved,
+        false,
     )?;
     write_list(
         "ops.json",
@@ -139,21 +140,36 @@ pub fn write_player_lists(
         layout,
         resolve,
         &mut unresolved,
+        true,
     )?;
     Ok(unresolved)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_list(
     file: &str,
     names: &[String],
     layout: &ProjectLayout,
     resolve: &UuidResolve,
     unresolved: &mut Vec<String>,
+    ops: bool,
 ) -> Result<()> {
     let mut entries = Vec::new();
     for name in names {
         match resolve(name) {
-            Some(uuid) => entries.push(serde_json::json!({ "uuid": uuid, "name": name })),
+            // Vanilla deserializes a missing `level` as 0 — an operator with
+            // no permissions. Write what the `op` command itself would: the
+            // default `op-permission-level` (4) and no bypass.
+            Some(uuid) => entries.push(if ops {
+                serde_json::json!({
+                    "uuid": uuid,
+                    "name": name,
+                    "level": 4,
+                    "bypassesPlayerLimit": false
+                })
+            } else {
+                serde_json::json!({ "uuid": uuid, "name": name })
+            }),
             None => {
                 unresolved.push(name.clone());
                 continue;
@@ -283,7 +299,13 @@ mod tests {
                 .unwrap();
         assert_eq!(
             ops,
-            serde_json::json!([{ "uuid": "uuid-bob", "name": "bob" }])
+            serde_json::json!([{
+                "uuid": "uuid-bob",
+                "name": "bob",
+                "level": 4,
+                "bypassesPlayerLimit": false
+            }]),
+            "ops entries must carry permission level 4 — a missing level loads as 0 (powerless)"
         );
     }
 

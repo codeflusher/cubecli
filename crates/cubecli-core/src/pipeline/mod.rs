@@ -3,6 +3,7 @@
 
 pub mod addon_install;
 pub mod modlist;
+pub mod pack;
 pub mod provision;
 
 pub use addon_install::{
@@ -12,4 +13,8 @@ pub use modlist::{
     ImportReport, ProjectExport, ScanReport, SourceLookup, export_from_project, export_from_scan,
     import_modlist,
 };
-pub use provision::{FileFetcher, ProvisionOptions, ProvisionReport};
+pub use pack::{
+    MrpackExport, OverrideReport, PackInstallOptions, PackInstallReport, apply_overrides,
+    export_mrpack, install_pack,
+};
+pub use provision::{FetchJob, FileFetcher, ProvisionOptions, ProvisionReport};

@@ -496,3 +496,42 @@ fn request_parser() {
     assert!(parse_request("mod:").is_err());
     let _ = Arc::new(query(AddonKind::Mod)); // keep imports honest
 }
+
+#[tokio::test]
+async fn default_fetch_many_reports_every_job_in_input_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fetcher = MockFetcher {
+        fail_first: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let jobs: Vec<cubecli_core::pipeline::FetchJob> = (0..3)
+        .map(|i| cubecli_core::pipeline::FetchJob {
+            url: Url::parse(&format!("http://mock/job-{i}.jar")).unwrap(),
+            checksum: None,
+            dest: tmp.path().join(format!("job-{i}.jar")),
+        })
+        .collect();
+
+    let noop = cubecli_core::traits::progress::NoopProgress;
+    let results = cubecli_core::pipeline::FileFetcher::fetch_many(&fetcher, &jobs, 2, &noop).await;
+
+    assert_eq!(
+        results.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![0, 1, 2],
+        "results are keyed by input order, not completion order"
+    );
+    assert!(results.iter().all(|(_, r)| r.is_ok()));
+    for i in 0..3 {
+        assert_eq!(
+            std::fs::read(tmp.path().join(format!("job-{i}.jar"))).unwrap(),
+            b"downloaded jar",
+            "every job landed on disk"
+        );
+    }
+
+    // a per-job failure is reported for that job only
+    let failing = MockFetcher {
+        fail_first: std::sync::atomic::AtomicUsize::new(1),
+    };
+    let results = cubecli_core::pipeline::FileFetcher::fetch_many(&failing, &jobs, 2, &noop).await;
+    assert_eq!(results.iter().filter(|(_, r)| r.is_err()).count(), 1);
+}

@@ -49,6 +49,8 @@ struct MockSource {
     versions: Vec<String>,
     /// Slugs `required_dependencies` reports for any file.
     deps: Vec<String>,
+    /// Per-file sleep (ms) before answering — staggered-completion tests.
+    delays: HashMap<String, u64>,
 }
 
 impl MockSource {
@@ -59,7 +61,13 @@ impl MockSource {
             server_side: HashMap::new(),
             versions: vec!["1.2.3".into()],
             deps: Vec::new(),
+            delays: HashMap::new(),
         }
+    }
+
+    fn with_delay(mut self, file: &str, ms: u64) -> Self {
+        self.delays.insert(file.into(), ms);
+        self
     }
 
     fn with_identify(mut self, file: &str, outcome: Identify) -> Self {
@@ -189,6 +197,9 @@ impl AddonSource for MockSource {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
+        if let Some(ms) = self.delays.get(name) {
+            tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
+        }
         match self.identify.get(name) {
             None => Ok(None),
             Some(Identify::Unknown) => Ok(None),
@@ -418,6 +429,55 @@ async fn scan_export_counts_progress_for_every_jar() {
     assert_eq!(
         seen.lock().unwrap().as_slice(),
         &[(0, 2, "one.jar".to_string()), (1, 2, "two.jar".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn scan_export_concurrent_keeps_scan_order_not_completion_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_jar(tmp.path(), "a-slow.jar");
+    write_jar(tmp.path(), "b-mid.jar");
+    write_jar(tmp.path(), "c-quick.jar");
+
+    // completions land c → b → a; output must still follow scan order a → b → c
+    let source = MockSource::new(AddonSourceId::Modrinth)
+        .with_identify("a-slow.jar", mod_identified("alpha", "1.0"))
+        .with_identify("b-mid.jar", mod_identified("beta", "2.0"))
+        .with_identify("c-quick.jar", mod_identified("gamma", "3.0"))
+        .with_delay("a-slow.jar", 150)
+        .with_delay("b-mid.jar", 80)
+        .with_delay("c-quick.jar", 10);
+
+    let seen = std::sync::Mutex::new(Vec::new());
+    let on_progress = |index: usize, total: usize, jar: &Path| {
+        seen.lock().unwrap().push((
+            index,
+            total,
+            jar.file_name().unwrap().to_str().unwrap().to_string(),
+        ));
+    };
+
+    let report = export_from_scan(tmp.path(), &source, false, &on_progress)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report
+            .entries
+            .iter()
+            .map(|e| e.slug.as_str())
+            .collect::<Vec<_>>(),
+        vec!["alpha", "beta", "gamma"],
+        "entries follow scan order despite staggered completions"
+    );
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[
+            (0, 3, "a-slow.jar".to_string()),
+            (1, 3, "b-mid.jar".to_string()),
+            (2, 3, "c-quick.jar".to_string())
+        ],
+        "progress follows scan order too"
     );
 }
 

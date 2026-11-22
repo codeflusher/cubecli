@@ -305,7 +305,7 @@ pub async fn compose_export() -> Result<(), UserError> {
 // modlist export/import
 
 /// Wires the CLI's addon registry into the export pipeline's source lookup.
-struct RegistryLookup<'a>(&'a AppContext);
+pub(crate) struct RegistryLookup<'a>(pub(crate) &'a AppContext);
 
 impl cubecli_core::pipeline::modlist::SourceLookup for RegistryLookup<'_> {
     fn lookup(

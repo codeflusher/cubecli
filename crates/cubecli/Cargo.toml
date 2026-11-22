@@ -15,6 +15,7 @@ assert_cmd = "2.2.2"
 base64 = "0.22.1"
 predicates = "3"
 tempfile = "3"
+zip = { version = "9.2.0", default-features = false, features = ["deflate"] }
 chrono = "0.4.45"
 
 [dependencies]
