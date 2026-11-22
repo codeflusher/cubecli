@@ -1253,6 +1253,139 @@ async fn modrinth_resolve_id_accepts_project_id() {
 }
 
 // ------------------------------------------------------------------------------------------------
+// modpack page url resolution
+
+async fn mount_modpack(server: &MockServer) {
+    Mock::given(method("GET"))
+        .and(path("/v2/project/fresh-pack"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "slug": "fresh-pack", "id": "abc123", "title": "Fresh Pack",
+            "description": "", "project_type": "modpack"
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/project/old-mod"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "slug": "old-mod", "id": "xyz", "title": "Old Mod",
+            "description": "", "project_type": "mod"
+        })))
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v2/project/fresh-pack/version"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {
+                "id": "bbb", "version_number": "2.0.0", "version_type": "release",
+                "files": [
+                    {"filename": "pack-2.0.0.mrpack", "primary": true,
+                     "url": format!("{}/cdn/pack-2.0.0.mrpack", server.uri()),
+                     "hashes": {"sha1": "def"}}
+                ]
+            },
+            {
+                "id": "aaa", "version_number": "1.0.0", "version_type": "release",
+                "files": [
+                    {"filename": "sources.zip", "url": format!("{}/cdn/src.zip", server.uri())},
+                    {"filename": "pack-1.0.0.mrpack", "primary": true,
+                     "url": format!("{}/cdn/pack-1.0.0.mrpack", server.uri()),
+                     "hashes": {"sha1": "abc"}}
+                ]
+            }
+        ])))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn modrinth_resolves_latest_mrpack_preferring_mrpack_files() {
+    let server = MockServer::start().await;
+    mount_modpack(&server).await;
+
+    let entry = cubecli_providers::modrinth::resolve_pack_download(
+        &client(),
+        &format!("{}/v2", server.uri()),
+        "fresh-pack",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(entry.version, "2.0.0", "newest version first");
+    assert!(entry.file_name.ends_with(".mrpack"));
+    assert!(entry.url.as_str().ends_with("pack-2.0.0.mrpack"));
+    assert!(matches!(
+        entry.checksum,
+        Some(cubecli_core::model::Checksum::Sha1(ref h)) if h == "def"
+    ));
+}
+
+#[tokio::test]
+async fn modrinth_resolves_pinned_version_by_id_or_number() {
+    let server = MockServer::start().await;
+    mount_modpack(&server).await;
+    let base = format!("{}/v2", server.uri());
+
+    // by version id (the website's /version/<id> links)
+    let pinned = cubecli_providers::modrinth::resolve_pack_download(
+        &client(),
+        &base,
+        "fresh-pack",
+        Some("aaa"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pinned.version, "1.0.0");
+    assert!(
+        pinned.file_name.ends_with(".mrpack"),
+        "skips the sources.zip"
+    );
+
+    // by version number
+    let pinned = cubecli_providers::modrinth::resolve_pack_download(
+        &client(),
+        &base,
+        "fresh-pack",
+        Some("1.0.0"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pinned.version, "1.0.0");
+
+    // unknown version pin
+    let err = cubecli_providers::modrinth::resolve_pack_download(
+        &client(),
+        &base,
+        "fresh-pack",
+        Some("9.9.9"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        cubecli_providers::ProviderError::NotFound { .. }
+    ));
+}
+
+#[tokio::test]
+async fn modrinth_rejects_non_modpack_pages() {
+    let server = MockServer::start().await;
+    mount_modpack(&server).await;
+
+    let err = cubecli_providers::modrinth::resolve_pack_download(
+        &client(),
+        &format!("{}/v2", server.uri()),
+        "old-mod",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, cubecli_providers::ProviderError::Unsupported { .. }),
+        "{err}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
 // http helpers
 
 #[test]

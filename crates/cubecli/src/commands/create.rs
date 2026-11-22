@@ -64,10 +64,13 @@ pub async fn create(
     let slug = dir_slug(&root);
 
     // A pack drives the project shape (core + MC version, unless explicitly
-    // overridden) and implies non-interactive creation.
+    // overridden) and implies non-interactive creation. The input may be a
+    // local file or a modrinth.com modpack page URL.
     let bundle = match &from_pack {
         Some(pack_path) => {
-            let bundle = crate::commands::pack::load_bundle(pack_path)?;
+            let (bundle, source_label) =
+                crate::commands::pack::acquire_pack(&ctx, pack_path).await?;
+            println!("  pack source: {source_label}");
             crate::commands::pack::guard_pack_sources(&ctx, &bundle)?;
             yes = true;
             Some(bundle)

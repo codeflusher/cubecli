@@ -419,3 +419,186 @@ pub fn check_project_type(kind: AddonKind, project_json: &Value) -> PResult<()> 
         })
     }
 }
+
+// ------------------------------------------------------------------------------------------------
+// modpack page URLs (`project import-modpack https://modrinth.com/modpack/…`)
+
+/// Parse a modrinth.com modpack page URL into `(slug, optional version id)`.
+///
+/// Accepted shapes:
+/// - `https://modrinth.com/modpack/<slug>`
+/// - `https://modrinth.com/modpack/<slug>/version/<version-id>` (pins a build)
+/// - `https://modrinth.com/project/<slug>` (generic project pages)
+///
+/// `None` = not a modrinth.com page at all (the caller may treat the input
+/// as a file path). Query strings and trailing slashes are tolerated.
+pub fn parse_pack_page_url(url: &str) -> Option<(String, Option<String>)> {
+    let parsed = Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host != "modrinth.com" && host != "www.modrinth.com" {
+        return None;
+    }
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|segments| segments.filter(|s| !s.is_empty()).collect())
+        .unwrap_or_default();
+    let kind = *segments.first()?;
+    if kind != "modpack" && kind != "project" {
+        return None; // /mod/<slug>, /plugin/<slug>, /resourcepack/<slug> — not packs
+    }
+    let slug = segments.get(1)?.to_string();
+    let version = match segments.get(2).copied() {
+        Some("version") => segments.get(3).map(|id| id.to_string()),
+        _ => None,
+    };
+    Some((slug, version))
+}
+
+/// Resolve a modpack project's downloadable `.mrpack` file: the newest
+/// version (or the version whose id/number matches `version`), preferring a
+/// `.mrpack` primary file.
+pub async fn resolve_pack_download(
+    client: &reqwest::Client,
+    base: &str,
+    slug: &str,
+    version: Option<&str>,
+) -> PResult<AddonFileEntry> {
+    let project = http::get_json(
+        client,
+        &format!("{base}/project/{}", http::encode_segment(slug)),
+    )
+    .await?;
+    if project.get("project_type").and_then(Value::as_str) != Some("modpack") {
+        return Err(ProviderError::Unsupported {
+            service: "modrinth",
+            reason: format!(
+                "`{slug}` is a {}, not a modpack — import the pack URL, not a mod page",
+                project
+                    .get("project_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+            ),
+        });
+    }
+    let versions = http::get_json(
+        client,
+        &format!("{base}/project/{}/version", http::encode_segment(slug)),
+    )
+    .await?;
+    let versions = versions.as_array().cloned().unwrap_or_default();
+    let chosen = match version {
+        Some(want) => versions
+            .iter()
+            .find(|v| {
+                v.get("id").and_then(Value::as_str) == Some(want)
+                    || v.get("version_number").and_then(Value::as_str) == Some(want)
+            })
+            .ok_or_else(|| {
+                ProviderError::not_found(
+                    "modrinth",
+                    format!("version `{want}` of modpack `{slug}`"),
+                )
+            })?,
+        None => versions.first().ok_or_else(|| {
+            ProviderError::not_found("modrinth", format!("any version of modpack `{slug}`"))
+        })?,
+    };
+    pack_file_entry(chosen)
+}
+
+/// The `.mrpack` file of a modpack version (preferring the primary file).
+fn pack_file_entry(version_json: &Value) -> PResult<AddonFileEntry> {
+    let files = version_json
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ProviderError::Other("modpack version has no files".into()))?;
+    let mrpack = files
+        .iter()
+        .find(|f| {
+            f.get("filename")
+                .and_then(Value::as_str)
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with(".mrpack"))
+        })
+        .or_else(|| files.first());
+    let Some(file) = mrpack else {
+        return Err(ProviderError::Other(
+            "modpack version has no downloadable file".into(),
+        ));
+    };
+    let url: Url = file
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(|u| Url::parse(u).ok())
+        .ok_or_else(|| ProviderError::Other("modpack file has no url".into()))?;
+    Ok(AddonFileEntry {
+        version: version_json
+            .get("version_number")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        file_name: file
+            .get("filename")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url,
+        checksum: file
+            .pointer("/hashes/sha1")
+            .and_then(Value::as_str)
+            .map(|s| Checksum::Sha1(s.to_string())),
+        released_at: version_json
+            .get("date_published")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc)),
+        channel: match version_json.get("version_type").and_then(Value::as_str) {
+            Some("release") => Some(BuildChannel::Stable),
+            _ => Some(BuildChannel::Experimental),
+        },
+        provider_ref: version_json
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_page_urls_parse_with_optional_version_pins() {
+        assert_eq!(
+            parse_pack_page_url("https://modrinth.com/modpack/fresh-profile"),
+            Some(("fresh-profile".into(), None))
+        );
+        assert_eq!(
+            parse_pack_page_url("https://modrinth.com/modpack/fresh-profile/version/SMxNOGZ6"),
+            Some(("fresh-profile".into(), Some("SMxNOGZ6".into())))
+        );
+        assert_eq!(
+            parse_pack_page_url("https://modrinth.com/project/fresh-profile?hl=en"),
+            Some(("fresh-profile".into(), None))
+        );
+        assert_eq!(
+            parse_pack_page_url("https://modrinth.com/modpack/trailing/"),
+            Some(("trailing".into(), None))
+        );
+        assert_eq!(
+            parse_pack_page_url("https://www.modrinth.com/modpack/x"),
+            Some(("x".into(), None))
+        );
+        // not modrinth, not https, or not a pack page
+        assert_eq!(
+            parse_pack_page_url("https://curseforge.com/modpacks/x"),
+            None
+        );
+        assert_eq!(parse_pack_page_url("http://modrinth.com/modpack/x"), None);
+        assert_eq!(parse_pack_page_url("https://modrinth.com/mod/x"), None);
+        assert_eq!(parse_pack_page_url("https://modrinth.com/modpack"), None);
+    }
+}

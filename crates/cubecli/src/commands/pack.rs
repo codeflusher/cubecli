@@ -27,6 +27,63 @@ pub(crate) fn load_bundle(path: &Path) -> Result<PackBundle, UserError> {
     PackBundle::load(path).map_err(UserError::from)
 }
 
+/// Acquire a pack from a local file or a modrinth.com modpack page URL.
+/// URL downloads go through the retrying downloader into a temp file that is
+/// removed once the (in-memory) bundle is built. Returns the bundle plus a
+/// human label for reporting.
+pub(crate) async fn acquire_pack(
+    ctx: &AppContext,
+    input: &Path,
+) -> Result<(PackBundle, String), UserError> {
+    let input_str = input.to_string_lossy();
+    if !input_str.starts_with("http://") && !input_str.starts_with("https://") {
+        let bundle = load_bundle(input)?;
+        let label = input.display().to_string();
+        return Ok((bundle, label));
+    }
+
+    let (slug, version) =
+        cubecli_providers::modrinth::parse_pack_page_url(&input_str).ok_or_else(|| {
+            UserError::new(format!("`{input_str}` is not a modrinth.com modpack URL")).with_hint(
+                "expected https://modrinth.com/modpack/<slug> (optionally /version/<id> to pin a build)",
+            )
+        })?;
+    let client = ctx.cores.client.clone();
+    let entry = cubecli_providers::modrinth::resolve_pack_download(
+        &client,
+        cubecli_providers::modrinth::API,
+        &slug,
+        version.as_deref(),
+    )
+    .await
+    .map_err(UserError::from)?;
+    println!(
+        "downloading modpack `{slug}` v{} from modrinth…",
+        entry.version
+    );
+    let dest = std::env::temp_dir().join(format!("cubecli-pack-{slug}-{}", std::process::id()));
+    let progress = ConsoleProgress::new();
+    cubecli_providers::download::download_to(
+        &client,
+        &entry.url,
+        &dest,
+        entry.checksum.as_ref(),
+        &progress,
+    )
+    .await
+    .map_err(UserError::from)?;
+    let bundle = match PackBundle::load(&dest) {
+        Ok(bundle) => bundle,
+        Err(e) => {
+            let _ = std::fs::remove_file(&dest);
+            return Err(UserError::from(e));
+        }
+    };
+    let _ = std::fs::remove_file(&dest); // the bundle is fully in memory
+    let label = format!("modrinth `{slug}` v{} ({})", entry.version, entry.file_name);
+    Ok((bundle, label))
+}
+
 /// CurseForge-sourced entries need the API key before any network call.
 pub(crate) fn guard_pack_sources(ctx: &AppContext, bundle: &PackBundle) -> Result<(), UserError> {
     if bundle
@@ -209,7 +266,7 @@ pub async fn import_modpack(
     dry_run: bool,
 ) -> Result<(), UserError> {
     let mut handle = crate::commands::project::discover()?;
-    let bundle = load_bundle(&pack_path)?;
+    let (bundle, source_label) = acquire_pack(ctx, &pack_path).await?;
     guard_pack_sources(ctx, &bundle)?;
     let doc = &bundle.doc;
 
@@ -219,7 +276,7 @@ pub async fn import_modpack(
         cubecli_core::pack::PackFormat::Mrpack => "Modrinth .mrpack",
     };
     println!(
-        "pack `{}` ({format_label}) targets {} {}",
+        "pack `{}` ({format_label} from {source_label}) targets {} {}",
         if doc.name.is_empty() { "?" } else { &doc.name },
         doc.core.slug(),
         doc.mc_version

@@ -900,3 +900,36 @@ fn import_modpack_overrides_never_clobber_eula() {
     let props = std::fs::read_to_string(project.join("server.properties")).unwrap();
     assert!(props.contains("server-port=25565"), "{props}");
 }
+
+#[test]
+fn import_modpack_non_modrinth_url_fails_before_network() {
+    let (_, env) = cli();
+    let project = create_project(&env, "server");
+
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .current_dir(&project)
+        .args([
+            "project",
+            "import-modpack",
+            "https://example.com/modpacks/some-pack",
+        ])
+        .assert()
+        .failure()
+        .stderr(contains("not a modrinth.com modpack URL"));
+
+    // a modrinth URL for a mod page (not /modpack/) is also refused up front
+    Command::cargo_bin("cubecli")
+        .unwrap()
+        .env("HOME", &env.home)
+        .current_dir(&project)
+        .args([
+            "project",
+            "import-modpack",
+            "https://modrinth.com/mod/sodium",
+        ])
+        .assert()
+        .failure()
+        .stderr(contains("not a modrinth.com modpack URL"));
+}

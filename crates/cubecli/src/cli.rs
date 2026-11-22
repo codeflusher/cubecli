@@ -32,7 +32,7 @@ pub enum Command {
         /// With --yes (or --from-pack): Minecraft version
         #[arg(long)]
         mc_version: Option<String>,
-        /// Create from a modpack file (.cubepack.json, CurseForge zip, .mrpack) — implies --yes
+        /// Create from a modpack file (.cubepack.json, CurseForge zip, .mrpack) or a modrinth.com modpack URL — implies --yes
         #[arg(long)]
         from_pack: Option<PathBuf>,
     },
@@ -218,9 +218,9 @@ pub enum ProjectCommand {
         #[arg(long)]
         format: Option<String>,
     },
-    /// Import a modpack: cubecli JSON, CurseForge zip, or Modrinth .mrpack
+    /// Import a modpack: cubecli JSON, CurseForge zip, Modrinth .mrpack, or a modrinth.com modpack URL
     ImportModpack {
-        /// Path to the pack file
+        /// Path to the pack file, or a modrinth.com/modpack/<slug> URL
         pack: PathBuf,
         /// List what would be installed without touching the project (offline)
         #[arg(long)]

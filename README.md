@@ -44,8 +44,8 @@ cubecli project stop
 | `cubecli project import-modlist [--base64] [-i] <input>` | install a modlist (inline text/base64, or a file with `-i`); unresolvable mods are listed and warned about |
 | `cubecli tools export-modlist [--base64] [-o file] [--server-only] [--mod-source src]` | the same export for a foreign modpack: identifies the mod jars in the current directory (or `mods/`) against Modrinth/CurseForge |
 | `cubecli project export-modpack [-o file] [--format own\|mrpack]` | installed mods as a full pack (cubecli JSON with core + MC version, or a Modrinth-compatible `.mrpack`) |
-| `cubecli project import-modpack [--dry-run] <pack>` | import a cubecli pack, CurseForge modpack zip, or `.mrpack`: mods install concurrently, bundled overrides apply with cubecli-managed files winning |
-| `cubecli create --from-pack <pack>` | scaffold a whole server from a pack (core, MC version, mods, overrides — `--core`/`--mc-version` override the pack) |
+| `cubecli project import-modpack [--dry-run] <pack>` | import a cubecli pack, CurseForge modpack zip, `.mrpack`, or a `modrinth.com/modpack/…` URL (pin a build with `/version/<id>`): mods install concurrently, bundled overrides apply with cubecli-managed files winning |
+| `cubecli create --from-pack <pack>` | scaffold a whole server from a pack (core, MC version, mods, overrides — `--core`/`--mc-version` override the pack); `<pack>` may also be a modrinth.com modpack URL |
 | `cubecli doctor` | environment checkup: docker, WSL, JDKs, daemon, current project — each with a fix-it hint |
 | `cubecli setup java list\|install <feature>` | JDK management (owned `~/.cubecli/jdks` → sdkman → system) |
 | `cubecli setup curseforge [key]` | store the CurseForge API key |
