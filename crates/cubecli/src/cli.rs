@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
+mod tuning;
+pub use tuning::TuneCommand;
+
 #[derive(Debug, Parser)]
 #[command(
     name = "cubecli",
@@ -51,11 +54,28 @@ pub enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
+    /// Serve typed project tools over Model Context Protocol (stdio)
+    Mcp {
+        /// Root of the server project
+        #[arg(long)]
+        project: PathBuf,
+        /// Expose reviewed tuning commits and project configuration writes
+        #[arg(long)]
+        allow_write: bool,
+        /// Enable a separately scoped optional capability
+        #[arg(long, value_enum)]
+        allow: Vec<McpScope>,
+    },
     /// Utilities that work outside a cubecli project
     Tools {
         #[command(subcommand)]
         command: ToolsCommand,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum McpScope {
+    ServerControl,
 }
 
 #[derive(Debug, Subcommand)]
@@ -118,6 +138,14 @@ pub enum DaemonCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
+    /// Browse and edit mod settings and recipes, or use the JSON subcommands
+    Tune {
+        /// Open a draft JSON request in the editor
+        #[arg(short = 'i', long = "input")]
+        input: Option<PathBuf>,
+        #[command(subcommand)]
+        command: Option<TuneCommand>,
+    },
     /// Overview of the project (core, version, runtime state, backups)
     Status,
     /// Start the server

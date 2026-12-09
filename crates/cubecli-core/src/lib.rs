@@ -21,6 +21,7 @@ pub mod properties;
 pub mod registry;
 pub mod schedule;
 pub mod traits;
+pub mod tuning;
 
 pub use config::GlobalConfig;
 pub use error::{CoreError, Result};

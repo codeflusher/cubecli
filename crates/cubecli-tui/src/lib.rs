@@ -10,6 +10,7 @@ pub mod event;
 pub mod installer;
 pub mod picker;
 pub mod theme;
+pub mod tuning;
 pub mod widgets;
 pub mod wizard;
 

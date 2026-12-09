@@ -32,6 +32,9 @@ cubecli project stop
 | `cubecli project logs [-f] [-n N]` | print/follow server logs |
 | `cubecli project console` | interactive RCON REPL |
 | `cubecli project config [key[=value]]` | typed config: `addon-source`, `addon-autocheck`, `addon-autoupgrade`, `auto-backup`, `auto-backup-rule` (cron or `6h`/`1d6h`/`30m`/`15s`), `auto-backup-limit`, `port`, `rcon-port`, `pvp`, `restart-policy`, `restart-cron`, `eula`, `backend` |
+| `cubecli project tune` | grouped mod configuration and recipe editor with search, comparisons, validation, and review |
+| `cubecli project tune inspect\|compare\|validate\|plan\|apply\|rollback\|activate` | JSON interface for inspecting and applying tuning changes |
+| `cubecli mcp --project <path> [--allow-write] [--allow server-control]` | local stdio tools for tuning, project settings, and diagnostics |
 | `cubecli project install mod:sodium[@version]` | addons: `mod:`, `plugin:`, `datapack:`, `server-resource-pack:` — Modrinth keyless; CurseForge with a key |
 | `cubecli project install` | full-screen search TUI: type a query, space-select several hits, confirm, and they install through the normal pipeline |
 | `cubecli project addon-list [--outdated]` | installed addons (+ update check) |
@@ -47,10 +50,15 @@ cubecli project stop
 | `cubecli project import-modpack [--dry-run] <pack>` | import a cubecli pack, CurseForge modpack zip, `.mrpack`, or a `modrinth.com/modpack/…` URL (pin a build with `/version/<id>`): mods install concurrently, bundled overrides apply with cubecli-managed files winning |
 | `cubecli create --from-pack <pack>` | scaffold a whole server from a pack (core, MC version, mods, overrides — `--core`/`--mc-version` override the pack); `<pack>` may also be a modrinth.com modpack URL |
 | `cubecli doctor` | environment checkup: docker, WSL, JDKs, daemon, current project — each with a fix-it hint |
-| `cubecli setup java list\|install <feature>` | JDK management (owned `~/.cubecli/jdks` → sdkman → system) |
+| `cubecli setup java` / `cubecli setup java install <feature>` | JDK discovery and installation (owned `~/.cubecli/jdks` → sdkman → system) |
 | `cubecli setup curseforge [key]` | store the CurseForge API key |
 | `cubecli daemon install\|status\|uninstall` | launchd/systemd user service |
 | `cubecli daemon run` | foreground daemon: crash restarts, cron restarts, auto backups, addon auto-upgrades |
+
+## Tuning and MCP
+
+- [Grouped TUI, balance inspection and comparison, JSON input, and cubecli MCP](docs/tuning.md)
+- [Agent skill for assembling, tuning, and exporting Minecraft modpacks](skills/cubecli-modpack/SKILL.md)
 
 ## How it's built
 

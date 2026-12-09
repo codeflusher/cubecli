@@ -2,13 +2,10 @@
 //! check carries an actionable hint, and the exit code is 1 when any check
 //! fails.
 
-use std::time::Duration;
-
 use cubecli_core::model::Backend;
-use cubecli_core::paths::ProjectLayout;
 use cubecli_core::project::ProjectHandle;
 use cubecli_core::traits::java::{JavaLocator, JavaOrigin};
-use cubecli_core::traits::runtime::{RuntimeBackend, RuntimeStatus};
+use cubecli_core::traits::runtime::RuntimeStatus;
 
 use crate::context::AppContext;
 use crate::exit::UserError;
@@ -265,35 +262,32 @@ async fn project_checks(ctx: &AppContext, handle: &ProjectHandle) -> Vec<Check> 
         }
     }
 
-    // Backend liveness + RCON reachability (the mapping compose renders must
-    // actually answer on 127.0.0.1:rcon_port).
     let backend = crate::commands::project::backend(ctx, handle);
     match backend.status(handle).await {
         Ok(RuntimeStatus::Running { .. }) => {
-            let rcon = rcon_probe(handle).await;
             checks.push(Check {
                 name: "project/state",
-                status: if rcon {
-                    CheckStatus::Ok
-                } else {
-                    CheckStatus::Fail
-                },
-                detail: if rcon {
-                    "server running, RCON reachable".into()
-                } else {
-                    format!(
-                        "server running but RCON unreachable on 127.0.0.1:{}",
-                        meta.runtime.rcon_port
-                    )
-                },
-                hint: (!rcon).then(|| match meta.runtime.backend {
-                    Backend::Compose => {
-                        "compose projects need `project compose` re-run after a port change".into()
-                    }
-                    Backend::Native => {
-                        "check the server actually finished booting (project logs)".into()
-                    }
-                }),
+                status: CheckStatus::Ok,
+                detail: "server process running".into(),
+                hint: None,
+            });
+            let (status, detail, hint) = match cubecli_runtime::native::probe_rcon(handle).await {
+                Ok(port) if port != meta.runtime.rcon_port => (
+                    CheckStatus::Ok,
+                    format!("authenticated on 127.0.0.1:{port} ({} after restart)", meta.runtime.rcon_port),
+                    None,
+                ),
+                Ok(port) => (CheckStatus::Ok, format!("authenticated on 127.0.0.1:{port}"), None),
+                Err(error) => (CheckStatus::Fail, error.to_string(), Some(match meta.runtime.backend {
+                    Backend::Compose => "check `cubecli project logs` and the loopback port mapping in compose.yaml".into(),
+                    Backend::Native => "check `cubecli project logs` for startup errors or port conflicts".into(),
+                })),
+            };
+            checks.push(Check {
+                name: "project/rcon",
+                status,
+                detail,
+                hint,
             });
         }
         Ok(status) => {
@@ -329,25 +323,6 @@ async fn project_checks(ctx: &AppContext, handle: &ProjectHandle) -> Vec<Check> 
         }
     }
     checks
-}
-
-/// 1s RCON reachability probe against the project's configured port.
-async fn rcon_probe(handle: &ProjectHandle) -> bool {
-    let layout: &ProjectLayout = handle.layout();
-    let Ok(secret) = std::fs::read_to_string(layout.rcon_secret_file()) else {
-        return false;
-    };
-    let port = cubecli_runtime::native::properties_port(&layout.root().join("server.properties"))
-        .unwrap_or(25575);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    matches!(
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            cubecli_runtime::rcon::connect(addr, secret.trim())
-        )
-        .await,
-        Ok(Ok(_))
-    )
 }
 
 /// Pure renderer for testability.

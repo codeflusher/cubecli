@@ -481,6 +481,10 @@ impl RuntimeBackend for ComposeBackend {
     }
 
     async fn start(&self, project: &ProjectHandle) -> Result<RuntimeStatus> {
+        use cubecli_core::tuning::storage;
+        let mut lock = storage::open_lock(project.layout())?;
+        let _guard = lock.try_write().map_err(storage::lock_error)?;
+        storage::recover(project)?;
         if !project.meta().server.eula_accepted {
             return Err(CoreError::EulaNotAccepted);
         }
@@ -518,6 +522,9 @@ impl RuntimeBackend for ComposeBackend {
     }
 
     async fn restart(&self, project: &ProjectHandle) -> Result<RuntimeStatus> {
+        use cubecli_core::tuning::storage;
+        let mut lock = storage::open_lock(project.layout())?;
+        let _guard = lock.try_write().map_err(storage::lock_error)?;
         Self::preflight(project).await?;
         Self::note_freshness(ensure_fresh(project)?);
         // stop + up (not `docker compose restart`): up recreates containers
@@ -529,6 +536,7 @@ impl RuntimeBackend for ComposeBackend {
             )
             .await?;
         }
+        storage::recover(project)?;
         Self::run(project, &["up", "-d"]).await?;
         clear_manual_stop(project.layout());
         self.status(project).await

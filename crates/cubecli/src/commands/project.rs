@@ -8,7 +8,6 @@ use comfy_table::Table;
 use cubecli_core::ProjectHandle;
 use cubecli_core::backup;
 use cubecli_core::meta::ProjectMeta;
-use cubecli_core::meta::config_keys;
 use cubecli_core::model::{AddonSourceId, Backend, CoreBuild};
 use cubecli_core::pipeline::{self, ProvisionOptions};
 use cubecli_core::traits::runtime::{RuntimeBackend, RuntimeStatus, StopGrace, StopStage};
@@ -200,24 +199,19 @@ pub async fn status(ctx: &AppContext) -> Result<(), UserError> {
     ]);
     table.add_row(vec!["backups", &backups.to_string()]);
     table.add_row(vec!["state", &state]);
-    println!("{table}");
-
-    // A running server whose RCON never came up (a failed bind — usually a
-    // port another project already owns) degrades console, stop, and the
-    // live player-list commands. Surface it here; the pid is fine.
-    if matches!(runtime, RuntimeStatus::Running { .. })
-        && matches!(meta.runtime.backend, Backend::Native)
-    {
-        let probe = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            cubecli_runtime::native::rcon_client(&handle),
-        )
-        .await;
-        if !matches!(probe, Ok(Ok(_))) {
-            println!("  • rcon: unreachable — console/stop/player-list changes will degrade");
-            println!("    check .cubecli/logs/server.log for a failed rcon bind");
+    let rcon = if runtime.is_running() {
+        match cubecli_runtime::native::probe_rcon(&handle).await {
+            Ok(port) if port != meta.runtime.rcon_port => {
+                format!("ready on {port} ({} after restart)", meta.runtime.rcon_port)
+            }
+            Ok(port) => format!("ready on {port}"),
+            Err(error) => format!("{error} (check `cubecli project logs`)"),
         }
-    }
+    } else {
+        format!("configured on {}", meta.runtime.rcon_port)
+    };
+    table.add_row(vec!["rcon", &rcon]);
+    println!("{table}");
     Ok(())
 }
 
@@ -248,16 +242,15 @@ pub async fn logs(ctx: &AppContext, follow: bool, lines: usize) -> Result<(), Us
 
 pub async fn console() -> Result<(), UserError> {
     let handle = discover()?;
-    println!("cubecli console — type server commands; /exit quits");
     let mut client = cubecli_runtime::native::rcon_client(&handle)
         .await
         .map_err(|e| {
             UserError::new(format!("cannot open the console: {e}")).with_hint(
-                "give a freshly started server a few seconds; if this persists, the server's rcon \
-             listener likely never came up — check .cubecli/logs/server.log for a failed rcon \
-             bind (often another process already owns rcon.port — `project status` shows it)",
+                "check `cubecli project status` and `cubecli project logs` for startup errors, \
+                 port conflicts, or a failed RCON bind",
             )
         })?;
+    println!("cubecli console — type server commands (/exit to quit)");
     let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
     loop {
         use tokio::io::AsyncBufReadExt as _;
@@ -1097,81 +1090,4 @@ async fn apply_player_list(
     Ok(())
 }
 
-// ------------------------------------------------------------------------------------------------
-// config
-
-/// `cubecli project config` — no args: list; `key`: get; `key=value`: set.
-pub async fn config(key_value: Option<String>) -> Result<(), UserError> {
-    let mut handle = discover()?;
-    match key_value {
-        None => list(&handle),
-        Some(kv) => {
-            if let Some((key, value)) = kv.split_once('=') {
-                set(&mut handle, key.trim(), value.trim())
-            } else {
-                get(&handle, kv.trim())
-            }
-        }
-    }
-}
-
-fn list(handle: &ProjectHandle) -> Result<(), UserError> {
-    let mut table = Table::new();
-    table.set_header(vec!["key", "type", "value", "description"]);
-    for info in config_keys::list() {
-        let value = config_keys::get(handle.meta(), info.name).unwrap_or_else(|_| "—".into());
-        table.add_row(vec![info.name, info.kind, value.as_str(), info.description]);
-    }
-    println!("{table}");
-    Ok(())
-}
-
-fn get(handle: &ProjectHandle, key: &str) -> Result<(), UserError> {
-    let value = config_keys::get(handle.meta(), key).map_err(UserError::from)?;
-    println!("{value}");
-    Ok(())
-}
-
-fn set(handle: &mut ProjectHandle, key: &str, value: &str) -> Result<(), UserError> {
-    let warnings = config_keys::set(handle.meta_mut(), key, value).map_err(UserError::from)?;
-    handle.save()?;
-
-    // ArgFile launches carry JVM flags in user_jvm_args.txt — keep it in
-    // step with the metadata.
-    if key == "max-heap" {
-        let changed = cubecli_core::managed_files::apply_max_heap(
-            handle.layout(),
-            handle.meta().runtime.max_heap.as_deref(),
-        )?;
-        if changed {
-            println!("  • user_jvm_args.txt updated");
-        }
-    }
-
-    // Managed files follow the metadata (idempotent — only changed lines rewrite).
-    if matches!(
-        key,
-        "port" | "rcon-port" | "pvp" | "restart-policy" | "restart-cron" | "addon-source" | "eula"
-    ) {
-        if key == "eula" {
-            cubecli_core::managed_files::write_eula(
-                handle.layout(),
-                handle.meta().server.eula_accepted,
-            )?;
-        }
-        let changed =
-            cubecli_core::managed_files::sync_server_properties(handle.meta(), handle.layout())?;
-        if changed {
-            println!("  • server.properties updated");
-        }
-    }
-    for warning in warnings {
-        println!("  • {warning}");
-    }
-    println!(
-        "{} = {}",
-        key,
-        config_keys::get(handle.meta(), key).map_err(UserError::from)?
-    );
-    Ok(())
-}
+pub use super::project_config::config;

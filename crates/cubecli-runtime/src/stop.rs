@@ -8,8 +8,7 @@ use cubecli_core::paths::ProjectLayout;
 use cubecli_core::traits::runtime::{StopGrace, StopOutcome, StopStage};
 
 use crate::error::{Result, RuntimeError};
-use crate::native::{pidfile, signals};
-use crate::rcon;
+use crate::native::{connect_rcon, pidfile, properties_port, signals};
 
 /// Stop the server of `layout` (if running). `manual` writes the
 /// manually-stopped marker so the daemon's unless-stopped policy leaves it
@@ -40,22 +39,20 @@ pub async fn graceful(
     }
 
     // 1. the clean path: RCON `stop` (saves the world first)
-    if let Ok(secret) = std::fs::read_to_string(layout.rcon_secret_file()) {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], rcon_port_of(layout)));
-        let probe =
-            tokio::time::timeout(Duration::from_secs(2), rcon::connect(addr, secret.trim())).await;
+    let port = pf.rcon_port.unwrap_or_else(|| {
+        properties_port(&layout.root().join("server.properties")).unwrap_or(25575)
+    });
+    if signals::pid_alive(pf.pid) {
+        let probe = tokio::time::timeout(Duration::from_secs(2), connect_rcon(layout, port)).await;
         if let Ok(Ok(mut client)) = probe {
             if client.command("stop").await.is_ok() {
                 stage = StopStage::Rcon;
             }
         }
-    } else {
-        // No secret — fall through to signals.
     }
 
-    // 2. wait for exit within the soft grace
-    // (reap before each probe: a killed child of this process is a zombie
-    // until waited, and kill(pid, 0) happily reports zombies as alive)
+    // 2. wait for exit within the soft grace. Reap any exited child before
+    // checking the PID because kill(pid, 0) reports zombies as alive.
     let soft_deadline = Instant::now() + grace.soft;
     loop {
         reap_children();
@@ -191,10 +188,4 @@ fn taskkill(pid: u32, force: bool) -> bool {
     cmd.output()
         .map(|output| output.status.success())
         .unwrap_or(false)
-}
-
-fn rcon_port_of(layout: &ProjectLayout) -> u16 {
-    // Read from server.properties (source of truth for the running server);
-    // fall back to the default when the file is missing.
-    crate::native::properties_port(&layout.root().join("server.properties")).unwrap_or(25575)
 }

@@ -46,6 +46,11 @@ async fn dispatch(command: Command) -> CmdResult {
             DaemonCommand::Run { interval } => commands::daemon::run(interval).await,
         },
         Command::Project { command } => project(command).await,
+        Command::Mcp {
+            project,
+            allow_write,
+            allow,
+        } => commands::mcp::run(project, allow_write, allow).await,
         Command::Tools { command } => tools(command).await,
     }
 }
@@ -65,6 +70,7 @@ async fn project(command: ProjectCommand) -> CmdResult {
     use ProjectCommand::*;
     let ctx = context::AppContext::load()?;
     match command {
+        Tune { input, command } => commands::tuning::run(&ctx, input, command).await,
         Status => commands::project::status(&ctx).await,
         Start => commands::project::start(&ctx).await,
         Stop => commands::project::stop(&ctx).await,

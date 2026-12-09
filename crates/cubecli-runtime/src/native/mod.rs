@@ -5,6 +5,7 @@ pub mod signals;
 pub mod spawn;
 pub mod tail;
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,8 +15,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use cubecli_core::error::{CoreError, Result};
-use cubecli_core::model::JavaRequirement;
+use cubecli_core::model::{Backend, JavaRequirement};
+use cubecli_core::paths::ProjectLayout;
 use cubecli_core::project::ProjectHandle;
+use cubecli_core::properties::PropertiesFile;
 use cubecli_core::traits::java::JavaLocator;
 use cubecli_core::traits::runtime::{
     RuntimeBackend, RuntimeId, RuntimeStatus, StopGrace, StopOutcome,
@@ -32,37 +35,86 @@ impl NativeBackend {
     pub fn new(locator: Arc<dyn JavaLocator>) -> Self {
         Self { locator }
     }
-
-    fn rcon_addr(layout: &Path) -> RtResult<std::net::SocketAddr> {
-        let port = properties_port(&layout.join("server.properties")).unwrap_or(25575);
-        Ok(std::net::SocketAddr::from(([127, 0, 0, 1], port)))
-    }
 }
 
-/// Connect to a project's RCON console (loopback, per server.properties).
-pub async fn rcon_client(project: &ProjectHandle) -> RtResult<crate::rcon::RconClient> {
+/// Resolve the endpoint used by an active native process, with a fallback
+/// for older pidfiles and projects using a Compose port mapping.
+pub fn project_rcon_port(project: &ProjectHandle) -> RtResult<u16> {
     let layout = project.layout();
-    let secret = std::fs::read_to_string(layout.rcon_secret_file())
-        .map_err(|e| RuntimeError::Io {
-            path: layout.rcon_secret_file(),
-            source: e,
-        })?
-        .trim()
-        .to_string();
-    let port = properties_port(&layout.root().join("server.properties")).unwrap_or(25575);
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    crate::rcon::connect(addr, &secret).await
-}
-
-/// Read `rcon.port` out of server.properties (the running server's truth).
-pub fn properties_port(properties_path: &Path) -> Option<u16> {
-    let text = std::fs::read_to_string(properties_path).ok()?;
-    for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("rcon.port=") {
-            return rest.trim().parse().ok();
+    if project.meta().runtime.backend == Backend::Native {
+        let running_port = pidfile::read(&layout.pidfile())?
+            .filter(|process| signals::pid_alive(process.pid))
+            .and_then(|process| process.rcon_port);
+        if let Some(port) = running_port {
+            return Ok(port);
         }
     }
-    None
+    Ok(properties_port(&layout.root().join("server.properties"))
+        .unwrap_or(project.meta().runtime.rcon_port))
+}
+
+/// Connect to a project's RCON console on loopback.
+pub async fn rcon_client(project: &ProjectHandle) -> RtResult<crate::rcon::RconClient> {
+    connect_rcon(project.layout(), project_rcon_port(project)?).await
+}
+
+/// Authenticate without sending a command, for user-facing readiness checks.
+pub async fn probe_rcon(project: &ProjectHandle) -> RtResult<u16> {
+    let port = project_rcon_port(project)?;
+    tokio::time::timeout(Duration::from_secs(2), connect_rcon(project.layout(), port))
+        .await
+        .map_err(|_| RuntimeError::Rcon(format!("timed out probing 127.0.0.1:{port}")))??;
+    Ok(port)
+}
+
+pub(crate) async fn connect_rcon(
+    layout: &ProjectLayout,
+    port: u16,
+) -> RtResult<crate::rcon::RconClient> {
+    let path = layout.rcon_secret_file();
+    let secret = std::fs::read_to_string(&path).map_err(|e| RuntimeError::io(path, e))?;
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    crate::rcon::connect(addr, secret.trim()).await
+}
+
+/// Read the configured RCON port from server.properties.
+pub fn properties_port(properties_path: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(properties_path).ok()?;
+    PropertiesFile::parse(&text)
+        .get("rcon.port")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn accepts_connections(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok()
+}
+
+/// Catch common game-port collisions before launching the JVM. Minecraft
+/// handles other bind addresses and any race after this preflight.
+fn ensure_game_port_free(properties: &PropertiesFile, port: u16) -> RtResult<()> {
+    let loopback = [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::from(Ipv6Addr::LOCALHOST),
+    ];
+    let bind_ip = properties.get("server-ip").unwrap_or_default().trim();
+    let explicit_addr = bind_ip.parse::<IpAddr>();
+    let addresses: &[IpAddr] = match &explicit_addr {
+        Ok(ip) if !ip.is_unspecified() => std::slice::from_ref(ip),
+        Ok(_) => &loopback,
+        Err(_) if bind_ip.is_empty() || bind_ip.eq_ignore_ascii_case("localhost") => &loopback,
+        Err(_) => return Ok(()),
+    };
+    if addresses
+        .iter()
+        .any(|ip| accepts_connections(SocketAddr::new(*ip, port)))
+    {
+        return Err(RuntimeError::Other(format!(
+            "game port {port} is already in use — stop the existing listener or change this project's port with `cubecli project config port=<free port>`"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuse to boot when something already listens on the project's RCON port.
@@ -76,16 +128,16 @@ pub fn ensure_rcon_port_free(properties_path: &Path) -> RtResult<()> {
     let Some(port) = properties_port(properties_path) else {
         return Ok(()); // no managed properties yet — nothing to guard
     };
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    match std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
-        Ok(_) => Err(RuntimeError::Other(format!(
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if accepts_connections(addr) {
+        return Err(RuntimeError::Other(format!(
             "rcon port {port} is already in use — the server would boot without a working console. \
              Another server (often another cubecli project) owns it; \
              move this project's port with `cubecli project config rcon-port=<free port>` \
              and start again"
-        ))),
-        Err(_) => Ok(()),
+        )));
     }
+    Ok(())
 }
 
 #[async_trait]
@@ -95,10 +147,14 @@ impl RuntimeBackend for NativeBackend {
     }
 
     async fn start(&self, project: &ProjectHandle) -> Result<RuntimeStatus> {
+        use cubecli_core::tuning::storage;
+        let mut lock = storage::open_lock(project.layout())?;
+        let _guard = lock.try_write().map_err(storage::lock_error)?;
         let status = self.status(project).await?;
         if status.is_running() {
             return Ok(status);
         }
+        storage::recover(project)?;
         let meta = project.meta();
         if !meta.server.eula_accepted {
             return Err(CoreError::EulaNotAccepted);
@@ -113,13 +169,27 @@ impl RuntimeBackend for NativeBackend {
                 "java version unknown — provisioning is incomplete".into(),
             ));
         }
+        if meta.runtime.port == meta.runtime.rcon_port {
+            return Err(CoreError::Runtime(format!(
+                "game and RCON both use port {} — set a different `rcon-port` with `cubecli project config`",
+                meta.runtime.port
+            )));
+        }
+
+        let layout = project.layout();
+        let properties_path = layout.root().join("server.properties");
+        let properties = PropertiesFile::read(&properties_path)?;
+        ensure_game_port_free(&properties, meta.runtime.port)?;
+        layout
+            .ensure_state_dirs()
+            .map_err(|e| CoreError::io(layout.state_dir(), e))?;
 
         // Keep managed files consistent before boot (idempotent).
-        cubecli_core::managed_files::write_eula(project.layout(), true)?;
-        cubecli_core::managed_files::sync_server_properties(meta, project.layout())?;
+        cubecli_core::managed_files::write_eula(layout, true)?;
+        cubecli_core::managed_files::sync_server_properties(meta, layout)?;
         // A taken RCON port means a console-less server — fail loudly here
         // instead of letting vanilla log a BindException and limp on.
-        ensure_rcon_port_free(&project.layout().root().join("server.properties")).map_err(|e| {
+        ensure_rcon_port_free(&properties_path).map_err(|e| {
             CoreError::Runtime(format!(
                 "cannot start: {e} — hint: pick a free rcon port per running server"
             ))
@@ -165,6 +235,7 @@ impl RuntimeBackend for NativeBackend {
                 started_at,
                 argv,
                 java_feature: java.feature,
+                rcon_port: Some(meta.runtime.rcon_port),
             },
         )?;
         stop::clear_manual_stop(project.layout());
@@ -192,8 +263,8 @@ impl RuntimeBackend for NativeBackend {
         self.start(project).await
     }
 
-    /// RCON probe is the authority; the pidfile is a hint (boot detection,
-    /// signal target) and a dead pid under an existing pidfile means a crash.
+    /// Process liveness includes startup. The CLI probes RCON separately
+    /// when it needs to report console readiness.
     async fn status(&self, project: &ProjectHandle) -> Result<RuntimeStatus> {
         let layout = project.layout();
         let pf = pidfile::read(&layout.pidfile())?;
@@ -203,16 +274,6 @@ impl RuntimeBackend for NativeBackend {
         };
 
         if signals::pid_alive(pf.pid) {
-            // Probe RCON (short timeout) — works whether booting or up.
-            if let Ok(secret) = std::fs::read_to_string(layout.rcon_secret_file()) {
-                let addr = Self::rcon_addr(layout.root())?;
-                let probe = tokio::time::timeout(
-                    Duration::from_secs(1),
-                    crate::rcon::connect(addr, secret.trim()),
-                )
-                .await;
-                let _ = probe; // result irrelevant: alive is alive
-            }
             return Ok(RuntimeStatus::Running {
                 pid: Some(pf.pid),
                 started_at: Some(pf.started_at),

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Сборки Minecraft с cubecli"
+  short_description: "Создание, балансировка и экспорт сборок Minecraft"
+  default_prompt: "Используй $cubecli-modpack, чтобы создать, настроить и упаковать сборку Minecraft по моим требованиям."

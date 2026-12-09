@@ -57,7 +57,9 @@ impl cubecli_core::traits::java::JavaLocator for OwnedLocator {
             feature: req.major,
             origin: cubecli_core::traits::java::JavaOrigin::Owned,
             home: PathBuf::from("/usr"),
-            java_bin: PathBuf::from("/bin/sh"), // the "java binary" is sh; argv runs run.sh via LaunchSpec::Script
+            // The test launch specs use the shell. A different executable
+            // here catches attempts to pass the script filename to Java.
+            java_bin: PathBuf::from("/usr/bin/false"),
         })
     }
     fn all(&self) -> Vec<cubecli_core::traits::java::JavaInstall> {
@@ -70,11 +72,11 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn start_pidfile_stop_full_cycle_with_zombie_free_reaping() {
-    let (_tmp, layout, _meta) = layout_meta();
+    let (_tmp, layout, meta) = layout_meta();
     // run.sh: a process that ignores nothing, sleeps briefly
     make_run_sh(&layout, "sleep 60");
 
-    let handle = open_with_meta(&layout, &_meta);
+    let handle = open_with_meta(&layout, &meta);
 
     let b = backend();
 
@@ -88,6 +90,17 @@ async fn start_pidfile_stop_full_cycle_with_zombie_free_reaping() {
         .unwrap()
         .unwrap();
     assert_eq!(pidfile.pid, pid);
+
+    // A settings edit writes the next port immediately. Commands to the
+    // running process must still use the port recorded at launch.
+    let mut changed_meta = meta.clone();
+    changed_meta.runtime.rcon_port = 25590;
+    cubecli_core::managed_files::sync_server_properties(&changed_meta, &layout).unwrap();
+    let changed = open_with_meta(&layout, &changed_meta);
+    assert_eq!(
+        cubecli_runtime::native::project_rcon_port(&changed).unwrap(),
+        meta.runtime.rcon_port
+    );
 
     // own session ⇒ pgid == pid (kill_group works later)
     let pgid_out = std::process::Command::new("ps")
@@ -107,7 +120,7 @@ async fn start_pidfile_stop_full_cycle_with_zombie_free_reaping() {
     // stop: no RCON listener → falls through to the signal path, then removes pidfile
     let outcome = b
         .stop(
-            &handle,
+            &changed,
             StopGrace {
                 soft: Duration::from_secs(5),
                 term: Duration::from_secs(5),
@@ -130,6 +143,10 @@ async fn start_pidfile_stop_full_cycle_with_zombie_free_reaping() {
     );
     // explicit stop writes the marker
     assert!(layout.manually_stopped_marker().exists());
+    assert_eq!(
+        cubecli_runtime::native::project_rcon_port(&changed).unwrap(),
+        changed_meta.runtime.rcon_port
+    );
 
     // status after stop: no pidfile → stopped clean
     let status = b.status(&handle).await.unwrap();
@@ -137,6 +154,23 @@ async fn start_pidfile_stop_full_cycle_with_zombie_free_reaping() {
         status,
         cubecli_core::traits::runtime::RuntimeStatus::Stopped { clean: true }
     );
+}
+
+#[tokio::test]
+async fn start_refuses_occupied_game_port_before_spawning() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_tmp, layout, mut meta) = layout_meta();
+    meta.runtime.port = listener.local_addr().unwrap().port();
+    let handle = open_with_meta(&layout, &meta);
+
+    let error = backend().start(&handle).await.unwrap_err();
+
+    assert!(error.to_string().contains(&format!(
+        "game port {} is already in use",
+        meta.runtime.port
+    )));
+    assert!(!layout.pidfile().exists());
+    assert!(!layout.server_log().exists());
 }
 
 #[tokio::test]
@@ -159,6 +193,7 @@ async fn stop_writes_no_marker_for_daemon_initiated_stops() {
             started_at: chrono::Utc::now(),
             argv: vec![],
             java_feature: 21,
+            rcon_port: None,
         },
     )
     .unwrap();
@@ -434,6 +469,7 @@ async fn status_reports_crash_when_pidfile_is_stale() {
             started_at: chrono::Utc::now(),
             argv: vec![],
             java_feature: 21,
+            rcon_port: None,
         },
     )
     .unwrap();

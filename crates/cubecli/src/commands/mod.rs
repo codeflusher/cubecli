@@ -1,8 +1,12 @@
 pub mod create;
 pub mod daemon;
 pub mod doctor;
+pub mod mcp;
 pub mod pack;
 pub mod project;
+mod project_config;
 pub mod saves;
 pub mod setup;
 pub mod tools;
+pub mod tuning;
+mod tuning_activation;

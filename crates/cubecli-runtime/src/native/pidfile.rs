@@ -1,4 +1,4 @@
-//! The server pidfile — a *hint*, never the authority (RCON probe wins).
+//! Native server process metadata, including the RCON port used at launch.
 
 use std::path::Path;
 
@@ -14,6 +14,8 @@ pub struct PidFile {
     pub argv: Vec<String>,
     #[serde(default)]
     pub java_feature: u32,
+    #[serde(default)]
+    pub rcon_port: Option<u16>,
 }
 
 pub fn write(path: &Path, file: &PidFile) -> Result<()> {
@@ -55,9 +57,12 @@ mod tests {
             started_at: Utc::now(),
             argv: vec!["java".into(), "-jar".into(), "server.jar".into()],
             java_feature: 21,
+            rcon_port: Some(25590),
         };
         write(&path, &file).unwrap();
-        assert_eq!(read(&path).unwrap().unwrap().pid, 1234);
+        let persisted = read(&path).unwrap().unwrap();
+        assert_eq!(persisted.pid, 1234);
+        assert_eq!(persisted.rcon_port, Some(25590));
         remove(&path);
         assert!(read(&path).unwrap().is_none());
     }

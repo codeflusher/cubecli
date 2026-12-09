@@ -33,7 +33,13 @@ pub fn spawn_detached(
         source: e,
     })?;
 
-    let mut cmd = std::process::Command::new(java_bin);
+    // Script launch specs put the shell in argv[0]. Its child still needs
+    // the selected JDK on PATH to run the Forge/NeoForge launcher.
+    let executable = argv
+        .first()
+        .filter(|program| program.as_str() != java_bin.to_string_lossy())
+        .map_or(java_bin, Path::new);
+    let mut cmd = std::process::Command::new(executable);
     // java's bin dir first, then the inherited PATH (join_paths picks the
     // platform separator).
     let inherited = std::env::var_os("PATH").unwrap_or_default();
@@ -75,7 +81,7 @@ pub fn spawn_detached(
     let child = cmd.spawn().map_err(|e| {
         RuntimeError::Other(format!(
             "cannot spawn server ({}): {}",
-            java_bin.display(),
+            executable.display(),
             e
         ))
     })?;

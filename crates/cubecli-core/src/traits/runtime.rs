@@ -93,9 +93,9 @@ pub trait RuntimeBackend: Send + Sync {
     /// manually-stopped marker down (it is a daemon-initiated operation).
     async fn restart(&self, project: &ProjectHandle) -> Result<RuntimeStatus>;
 
-    /// Backend state is the authority (pidfile+RCON probe, or the
-    /// supervisor's exit code); a dead-but-tracked server is
-    /// `Stopped { clean: false }` so the daemon can crash-restart.
+    /// Backend process state (native pidfile or container state).
+    /// A dead-but-tracked server is `Stopped { clean: false }` so the
+    /// daemon can crash-restart.
     async fn status(&self, project: &ProjectHandle) -> Result<RuntimeStatus>;
 
     /// Streams log lines until `cancel` fires.
