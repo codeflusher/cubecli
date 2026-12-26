@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="cubecli" Language="1033" Version="$(var.Version)"
+           Manufacturer="CodeFlusher" UpgradeCode="0C4B7444-D1BA-4407-9C83-FBD5CA752CCC">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"/>
+    <MajorUpgrade DowngradeErrorMessage="A newer version of cubecli is already installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="cubecli">
+          <Component Id="Cubecli" Guid="*" Win64="yes">
+            <File Id="CubecliExe" Name="cubecli.exe" Source="$(var.Binary)" KeyPath="yes"/>
+            <Environment Id="CubecliPath" Name="PATH" Value="[INSTALLFOLDER]"
+                         Action="set" Part="last" System="yes" Permanent="no"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="cubecli" Level="1">
+      <ComponentRef Id="Cubecli"/>
+    </Feature>
+  </Product>
+</Wix>

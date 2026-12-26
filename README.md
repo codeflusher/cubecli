@@ -4,12 +4,8 @@ Create, configure, run, and maintain Minecraft servers — one Rust CLI.
 
 AI Policy: This Project is a MVP and/or proof of concept, build entierly by using AI agents
 
-See **[INSTALL.md](INSTALL.md)** for the full installation & first-run guide.
-
-```bash
-cargo build --release
-cargo install --path crates/cubecli
-```
+Download a native installer from **[GitHub Releases](https://github.com/CodeFlusher/cubecli/releases)**.
+See **[INSTALL.md](INSTALL.md)** for installation, source builds and first-run setup.
 
 ## Quick start
 
