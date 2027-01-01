@@ -1,6 +1,42 @@
 # Installing cubecli
 
-## Requirements
+## Install from GitHub Releases
+
+Download the installer for your OS and CPU from
+[GitHub Releases](https://github.com/CodeFlusher/cubecli/releases).
+The CLI and the experimental Tauri GUI are separate downloads.
+
+| Platform | cubecli | cubegui |
+|---|---|---|
+| Debian / Ubuntu (x86_64, aarch64) | `.deb` | `.deb` |
+| macOS (Intel x86_64, Apple Silicon aarch64) | `.pkg` | `.dmg` |
+| Windows (x86_64) | `.msi` | `.exe` |
+
+Compare the file's SHA-256 hash with the entry in `SHA256SUMS`. Use
+`sha256sum` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` in
+PowerShell. The installers lack publisher signatures and macOS notarization.
+
+- Linux — run `sudo apt install ./cubecli-<version>-linux-<arch>.deb` with
+  the downloaded filename.
+- macOS — open the PKG to install `cubecli` in `/usr/local/bin`.
+- Windows — run the MSI as administrator and open a new terminal to pick
+  up the updated PATH.
+
+Run `cubecli --version` and continue with [first-time setup](#3-first-time-setup).
+
+## Publishing a release
+
+The [installer workflow](.github/workflows/release.yml) runs tests and builds
+installers for pull requests to `main`, pushes to `main`, and manual runs.
+Download the `installers-*` artifacts from the Actions run to test a build.
+
+To publish, update `workspace.package.version` in `Cargo.toml`, refresh
+`Cargo.lock` with `cargo check -p cubecli`, and commit the changes on
+`main`. Push a matching tag, for example `git tag v0.1.0` followed by
+`git push origin v0.1.0` for version `0.1.0`. GitHub publishes the release
+with checksums after every build passes. A mismatched tag fails the run.
+
+## Building from source
 
 - **Rust 1.88+** — [rustup](https://rustup.rs) is the easiest way; the
   `rust-toolchain.toml` in this repo pins the exact version and rustup
@@ -20,13 +56,13 @@
 ```bash
 git clone <repo-url> mc-cli        # or copy the source directory
 cd mc-cli
-cargo build --release
+cargo build --locked --release -p cubecli
 ```
 
 ## 2. Install the binary
 
 ```bash
-cargo install --path crates/cubecli
+cargo install --locked --path crates/cubecli
 cubecli --version                  # → cubecli 0.1.0
 ```
 
@@ -39,7 +75,7 @@ cubecli --version                  # → cubecli 0.1.0
 Java runtimes are managed per-feature-version and shared between projects:
 
 ```bash
-cubecli setup java list            # see what's installed + available LTS
+cubecli setup java                 # see what's installed + available LTS
 cubecli setup java install 21      # pre-download a JDK (optional; start
                                    # auto-installs what a project needs)
 ```
@@ -146,11 +182,15 @@ Windows support is new; prefer WSL2 for anything critical. What differs:
 
 ## Uninstalling
 
+For a package installation, use `sudo apt remove cubecli` on Linux,
+remove `/usr/local/bin/cubecli` on macOS, or uninstall cubecli from
+Installed Apps on Windows. The commands below also remove local state.
+
 ```bash
 cubecli daemon uninstall           # stop + remove the service
 rm -rf ~/.cubecli                  # JDKs, config, registry, daemon state
 rm -rf ~/Library/LaunchAgents/dev.cubecli.daemon.plist   # if still present
-cargo uninstall cubecli
+cargo uninstall cubecli            # for a Cargo installation
 ```
 
 Server directories are plain folders — delete them like any other data
