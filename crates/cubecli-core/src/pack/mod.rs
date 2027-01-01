@@ -176,14 +176,14 @@ impl PackBundle {
                     format!("zip entry `{raw_name}` escapes the archive — refusing"),
                 ));
             };
-            let name = name.to_string_lossy().into_owned();
-            let Some(relative) = name.strip_prefix("overrides/") else {
+            let Ok(relative) = name.strip_prefix("overrides") else {
                 continue;
             };
+            let relative = relative.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
             if relative.is_empty() {
                 continue; // the overrides folder itself
             }
-            if safe_rel_path(relative).is_none() {
+            if safe_rel_path(&relative).is_none() {
                 return Err(CoreError::invalid_config(
                     "pack",
                     format!("override path `{relative}` escapes the project root — refusing"),
@@ -196,7 +196,7 @@ impl PackBundle {
             entry.read_to_end(&mut bytes).map_err(|e| {
                 CoreError::invalid_config("pack", format!("cannot read {relative}: {e}"))
             })?;
-            overrides.push((relative.to_string(), bytes));
+            overrides.push((relative, bytes));
         }
 
         Ok(Self {

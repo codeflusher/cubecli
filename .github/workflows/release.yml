@@ -70,6 +70,9 @@ jobs:
         run: |
           mkdir packages
           cargo build --locked --release -p cubecli
+      - name: Check archive paths on Windows
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p cubecli-core --lib load_collects_overrides_and_refuses_escaping_entries
       - name: Package CLI for Linux or macOS
         if: runner.os != 'Windows'
         run: bash .github/packaging/package-cli.sh "$VERSION" "$PLATFORM" "packages/cubecli-$VERSION-$PLATFORM"
