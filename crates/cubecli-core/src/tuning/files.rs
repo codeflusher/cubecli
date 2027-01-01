@@ -8,7 +8,7 @@ use crate::pack::safe_rel_path;
 
 pub(super) const MAX_TEXT: u64 = 2 * 1024 * 1024;
 
-pub(super) fn path_in(root: &Path, relative: &str) -> io::Result<PathBuf> {
+pub(crate) fn path_in(root: &Path, relative: &str) -> io::Result<PathBuf> {
     let relative_path = safe_rel_path(relative)
         .filter(|p| p.components().all(|c| matches!(c, Component::Normal(_))))
         .ok_or_else(|| io::Error::other(format!("invalid project path {relative}")))?;

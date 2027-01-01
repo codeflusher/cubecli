@@ -27,9 +27,24 @@ pub fn parse_index(json: &Value) -> Result<(PackDocument, Vec<String>)> {
     // dependencies: "minecraft" is required; one loader key may be present.
     let mut mc_version = String::new();
     let mut core = None;
+    let mut loader_version = String::new();
     let deps = json.get("dependencies").and_then(Value::as_object);
     for (key, value) in deps.into_iter().flatten() {
         let version = value.as_str().unwrap_or_default().to_string();
+        if key != "minecraft" {
+            if core.is_some()
+                || version.is_empty()
+                || !version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b))
+            {
+                return Err(CoreError::invalid_config(
+                    "pack",
+                    "invalid or multiple loader versions",
+                ));
+            }
+            loader_version = version.clone();
+        }
         match key.as_str() {
             "minecraft" => mc_version = version,
             "fabric-loader" => core = Some(CoreKind::Fabric),
@@ -59,6 +74,12 @@ pub fn parse_index(json: &Value) -> Result<(PackDocument, Vec<String>)> {
         CoreKind::Vanilla
     });
 
+    if !json["files"].is_array() {
+        return Err(CoreError::invalid_config(
+            "pack",
+            "missing Modrinth files array",
+        ));
+    }
     let mut direct_files = Vec::new();
     for file in json
         .get("files")
@@ -98,7 +119,9 @@ pub fn parse_index(json: &Value) -> Result<(PackDocument, Vec<String>)> {
             ));
         }
         direct_files.push(PackDirectFile {
-            path: path.to_string_lossy().into_owned(),
+            path: path
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
             url,
             sha1: file
                 .pointer("/hashes/sha1")
@@ -109,6 +132,8 @@ pub fn parse_index(json: &Value) -> Result<(PackDocument, Vec<String>)> {
 
     Ok((
         PackDocument {
+            version_id: json["versionId"].as_str().unwrap_or_default().to_owned(),
+            loader_version,
             format_version: crate::pack::FORMAT_VERSION,
             name: json
                 .get("name")

@@ -12,7 +12,7 @@ use url::Url;
 use cubecli_core::error::CoreError;
 use cubecli_core::meta::ProjectMeta;
 use cubecli_core::model::{AddonKind, AddonSourceId, BuildChannel, CoreKind, InstalledAddon};
-use cubecli_core::pack::{PackBundle, PackDirectFile, PackDocument, PackMod};
+use cubecli_core::pack::{PackBundle, PackDirectFile, PackDocument, PackFormat, PackMod, update};
 use cubecli_core::paths::ProjectLayout;
 use cubecli_core::pipeline::FileFetcher;
 use cubecli_core::pipeline::modlist::SourceLookup;
@@ -319,6 +319,7 @@ fn pack_with_mods(mods: Vec<PackMod>) -> PackDocument {
         mc_version: "1.21.8".into(),
         mods,
         direct_files: Vec::new(),
+        ..PackDocument::default()
     }
 }
 
@@ -354,6 +355,56 @@ fn auto_accept(_dep: &AddonProject) -> bool {
 
 // ------------------------------------------------------------------------------------------------
 // install_pack
+
+#[tokio::test]
+async fn update_modpack_stages_renamed_dependencies_before_removing_old_ones() {
+    let (_tmp, project) = fabric_project();
+    let mods = project.layout().mods_dir();
+    std::fs::create_dir(&mods).unwrap();
+    std::fs::write(mods.join("old.jar"), b"hello").unwrap();
+    let mut old = PackBundle {
+        format: PackFormat::Mrpack,
+        doc: pack_with_mods(vec![]),
+        overrides: vec![],
+        warnings: vec![],
+    };
+    old.doc.direct_files.push(PackDirectFile {
+        path: "mods/old.jar".into(),
+        url: "https://cdn.modrinth.com/data/abc/versions/v1/old.jar".into(),
+        sha1: Some("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d".into()),
+    });
+    update::record(project.layout(), &old).unwrap();
+    let mut next = old.clone();
+    next.doc.direct_files[0].path = "mods/new.jar".into();
+    next.doc.direct_files[0].url = "https://cdn.modrinth.com/data/abc/versions/v2/new.jar".into();
+    let plan = update::Plan::build(&project, &next, None).unwrap();
+    let stage = update::Stage::new(&project, &plan).unwrap();
+    let fetcher = MockFetcher {
+        fail_prefix: Some("new".into()),
+    };
+    assert!(
+        stage
+            .prepare(&project, &next, &fetcher, &NoopProgress)
+            .await
+            .is_err()
+    );
+    assert!(mods.join("old.jar").exists());
+    assert!(!mods.join("new.jar").exists());
+    let fetcher = MockFetcher { fail_prefix: None };
+    stage
+        .prepare(&project, &next, &fetcher, &NoopProgress)
+        .await
+        .unwrap();
+    stage.commit(&project, &plan, &next).unwrap();
+    assert!(!mods.join("old.jar").exists());
+    assert!(mods.join("new.jar").exists());
+    assert!(
+        update::Plan::build(&project, &next, None)
+            .unwrap()
+            .replace
+            .is_empty()
+    );
+}
 
 #[tokio::test]
 async fn install_pack_resolves_downloads_and_records() {

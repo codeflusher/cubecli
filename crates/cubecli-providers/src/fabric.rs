@@ -122,8 +122,12 @@ impl ServerCoreProvider for FabricProvider {
         Ok(None)
     }
 
-    async fn install_plan(&self, mc_version: &str, _build: &str) -> Result<InstallPlan> {
-        let loader = self.first_stable("loader").await?;
+    async fn install_plan(&self, mc_version: &str, build: &str) -> Result<InstallPlan> {
+        let loader = if build.is_empty() || build == "latest" {
+            self.first_stable("loader").await?
+        } else {
+            build.to_owned()
+        };
         let installer = self.first_stable("installer").await?;
         let url = self.server_jar_url(mc_version, &loader, &installer).await?;
         let java = self.mojang.java_requirement(mc_version).await?;

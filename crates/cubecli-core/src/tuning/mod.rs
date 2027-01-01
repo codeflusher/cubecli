@@ -1,7 +1,7 @@
 //! Typed discovery, analysis and change planning for a Minecraft project.
 
 mod catalog;
-mod files;
+pub(crate) mod files;
 mod mods;
 mod recipes;
 pub mod scenario;

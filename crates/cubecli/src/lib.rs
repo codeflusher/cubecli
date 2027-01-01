@@ -107,5 +107,10 @@ async fn project(command: ProjectCommand) -> CmdResult {
         ImportModpack { pack, dry_run } => {
             commands::pack::import_modpack(&ctx, pack, dry_run).await
         }
+        UpdateModpack {
+            pack,
+            previous,
+            dry_run,
+        } => commands::pack::update::run(&ctx, pack, previous, dry_run).await,
     }
 }

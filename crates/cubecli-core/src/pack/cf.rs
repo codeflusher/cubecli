@@ -97,6 +97,7 @@ pub fn parse_manifest(json: &Value) -> Result<(PackDocument, Vec<String>)> {
             mc_version,
             mods,
             direct_files: Vec::new(),
+            ..PackDocument::default()
         },
         warnings,
     ))

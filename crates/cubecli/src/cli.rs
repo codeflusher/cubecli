@@ -246,6 +246,17 @@ pub enum ProjectCommand {
         #[arg(long)]
         format: Option<String>,
     },
+    /// Update an existing Modrinth pack, including dependencies and server overrides
+    UpdateModpack {
+        /// New .mrpack or Modrinth modpack URL
+        pack: PathBuf,
+        /// Original .mrpack for projects created before pack tracking
+        #[arg(long)]
+        previous: Option<PathBuf>,
+        /// Show changes without downloading mods or modifying the project
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Import a modpack: cubecli JSON, CurseForge zip, Modrinth .mrpack, or a modrinth.com modpack URL
     ImportModpack {
         /// Path to the pack file, or a modrinth.com/modpack/<slug> URL
