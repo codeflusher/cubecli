@@ -133,6 +133,13 @@ pub async fn create(
         .clone()
         .into_project_meta()
         .map_err(UserError::from)?;
+    if let Some(pack) = &bundle
+        && pack.doc.core == meta.server.core
+        && pack.doc.mc_version == meta.server.mc_version
+        && !pack.doc.loader_version.is_empty()
+    {
+        meta.server.core_build.clone_from(&pack.doc.loader_version);
+    }
     // A global default backend (`~/.cubecli/config.toml`) seeds new
     // projects; per-project config still wins afterwards.
     if ctx.config.default_backend != cubecli_core::model::Backend::Native {
@@ -204,6 +211,9 @@ pub async fn create(
             let overrides =
                 cubecli_core::pipeline::pack::apply_overrides(&layout, &meta, &bundle.overrides)
                     .map_err(UserError::from)?;
+            if bundle.doc.direct_files.is_empty() {
+                cubecli_core::pack::update::record(&layout, bundle)?;
+            }
             println!(
                 "  pack: {} override file(s) applied (mod installs deferred to first start)",
                 overrides.copied.len()

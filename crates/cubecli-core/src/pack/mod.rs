@@ -4,6 +4,7 @@
 
 pub mod cf;
 pub mod mrpack;
+pub mod update;
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ pub const FORMAT_VERSION: u32 = 1;
 pub struct PackDocument {
     pub format_version: u32,
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub version_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub loader_version: String,
     pub core: CoreKind,
     pub mc_version: String,
     pub mods: Vec<PackMod>,
@@ -33,6 +38,8 @@ impl Default for PackDocument {
         Self {
             format_version: FORMAT_VERSION,
             name: String::new(),
+            version_id: String::new(),
+            loader_version: String::new(),
             core: CoreKind::Vanilla,
             mc_version: String::new(),
             mods: Vec::new(),
@@ -163,7 +170,7 @@ impl PackBundle {
             ));
         };
 
-        // Overrides live under `overrides/` in both third-party formats.
+        // Modrinth also provides server-specific overrides.
         let mut overrides = Vec::new();
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| {
@@ -176,14 +183,22 @@ impl PackBundle {
                     format!("zip entry `{raw_name}` escapes the archive — refusing"),
                 ));
             };
-            let name = name.to_string_lossy().into_owned();
-            let Some(relative) = name.strip_prefix("overrides/") else {
+            let prefix = if format == PackFormat::Mrpack && name.starts_with("server-overrides") {
+                "server-overrides"
+            } else {
+                "overrides"
+            };
+            let Ok(relative) = name.strip_prefix(prefix) else {
                 continue;
             };
+            let relative = relative
+                .to_str()
+                .ok_or_else(|| CoreError::invalid_config("pack", "non-UTF-8 override path"))?
+                .replace(std::path::MAIN_SEPARATOR, "/");
             if relative.is_empty() {
                 continue; // the overrides folder itself
             }
-            if safe_rel_path(relative).is_none() {
+            if safe_rel_path(&relative).is_none() {
                 return Err(CoreError::invalid_config(
                     "pack",
                     format!("override path `{relative}` escapes the project root — refusing"),
@@ -196,9 +211,14 @@ impl PackBundle {
             entry.read_to_end(&mut bytes).map_err(|e| {
                 CoreError::invalid_config("pack", format!("cannot read {relative}: {e}"))
             })?;
-            overrides.push((relative.to_string(), bytes));
+            overrides.push((prefix, relative, bytes));
         }
-
+        // Server-specific overrides have priority regardless of ZIP order.
+        overrides.sort_by_key(|(prefix, _, _)| *prefix);
+        let overrides = overrides
+            .into_iter()
+            .map(|(_, path, data)| (path, data))
+            .collect();
         Ok(Self {
             format,
             doc,

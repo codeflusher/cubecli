@@ -264,7 +264,7 @@ fn config_list_get_set_roundtrip_rewrites_properties() {
 
 #[test]
 fn saves_backup_list_restore_roundtrip() {
-    let (mut cmd, env) = cli();
+    let (_, env) = cli();
     let project = create_project(&env, "s");
     write_world(&project);
 
@@ -282,11 +282,13 @@ fn saves_backup_list_restore_roundtrip() {
         .success()
         .stdout(contains(".zip"));
 
-    // mutate the world, then restore by id fragment
+    // Restore the archive created by this run, regardless of the calendar year.
+    let backups = cubecli_core::backup::list(&project.join(".cubecli/backups"));
+    let id = backups[0].name.trim_end_matches(".zip");
     std::fs::write(project.join("world/level.dat"), b"corrupted").unwrap();
     let (mut cmd, _env) = cli();
     cmd.current_dir(&project)
-        .args(["project", "saves", "restore", "--yes", "2026"])
+        .args(["project", "saves", "restore", "--yes", id])
         .assert()
         .success();
     assert_eq!(

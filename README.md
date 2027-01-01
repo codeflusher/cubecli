@@ -45,11 +45,33 @@ cubecli project stop
 | `cubecli project export-modpack [-o file] [--format own\|mrpack]` | installed mods as a full pack (cubecli JSON with core + MC version, or a Modrinth-compatible `.mrpack`) |
 | `cubecli project import-modpack [--dry-run] <pack>` | import a cubecli pack, CurseForge modpack zip, `.mrpack`, or a `modrinth.com/modpack/…` URL (pin a build with `/version/<id>`): mods install concurrently, bundled overrides apply with cubecli-managed files winning |
 | `cubecli create --from-pack <pack>` | scaffold a whole server from a pack (core, MC version, mods, overrides — `--core`/`--mc-version` override the pack); `<pack>` may also be a modrinth.com modpack URL |
+| `cubecli project update-modpack <pack> [--dry-run] [--previous <old.mrpack>]` | update a stopped server from a new `.mrpack` or Modrinth URL. See [Updating a modpack](#updating-a-modpack) |
 | `cubecli doctor` | environment checkup: docker, WSL, JDKs, daemon, current project — each with a fix-it hint |
 | `cubecli setup java` / `cubecli setup java install <feature>` | JDK discovery and installation (owned `~/.cubecli/jdks` → sdkman → system) |
 | `cubecli setup curseforge [key]` | store the CurseForge API key |
 | `cubecli daemon install\|status\|uninstall` | launchd/systemd user service |
 | `cubecli daemon run` | foreground daemon: crash restarts, cron restarts, auto backups, addon auto-upgrades |
+
+## Updating a modpack
+
+From the project directory, stop the server and preview the changes before applying them.
+
+```bash
+cubecli project stop
+cubecli project update-modpack ../new.mrpack --dry-run
+cubecli project update-modpack ../new.mrpack
+cubecli project start
+```
+
+For a project without `.cubecli/mrpack.json`, pass `--previous ../old.mrpack` on
+the first update and its preview. The original archive lets cubecli verify
+which files belong to the pack. The new pack must match the name, Minecraft
+version and loader family, with shared server paths or Modrinth projects.
+
+The update stages new and changed downloads with SHA-1 verification, applies
+common and server overrides, and removes obsolete tracked files. A new loader
+build triggers provisioning. Local edits to tracked files and collisions
+with unrelated files stop the update. Managed server properties take priority.
 
 ## Tuning and MCP
 

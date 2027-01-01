@@ -1,6 +1,8 @@
 //! `cubecli project export-modpack` / `import-modpack` — the pack surface
 //! shared plumbing used by `create --from-pack` as well.
 
+pub mod update;
+
 use std::path::{Path, PathBuf};
 
 use cubecli_core::ProjectHandle;
@@ -121,6 +123,9 @@ pub(crate) async fn install_bundle(
         .map_err(UserError::from)?;
     let overrides = core_pack::apply_overrides(project.layout(), project.meta(), &bundle.overrides)
         .map_err(UserError::from)?;
+    if install.failed.is_empty() {
+        cubecli_core::pack::update::record(project.layout(), bundle)?;
+    }
     Ok((install, overrides))
 }
 
